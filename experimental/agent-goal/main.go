@@ -1,0 +1,587 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+)
+
+type Entry struct {
+	Round      int      `json:"round"`
+	Attempt    int      `json:"attempt"`
+	Role       string   `json:"role"`
+	Time       string   `json:"time"`
+	Outcome    string   `json:"outcome"`
+	Summary    string   `json:"summary"`
+	References []string `json:"references,omitempty"`
+}
+type Flight struct {
+	Role    string `json:"role"`
+	Round   int    `json:"round"`
+	Attempt int    `json:"attempt"`
+	Prefix  string `json:"prefix"`
+}
+type State struct {
+	Version    int             `json:"version"`
+	ID         string          `json:"id"`
+	Status     string          `json:"status"`
+	Phase      string          `json:"phase"`
+	Reason     string          `json:"reason,omitempty"`
+	Round      int             `json:"round"`
+	Attempt    int             `json:"attempt"`
+	Assignment json.RawMessage `json:"assignment,omitempty"`
+	Report     json.RawMessage `json:"report,omitempty"`
+	Findings   json.RawMessage `json:"findings,omitempty"`
+	InFlight   *Flight         `json:"in_flight,omitempty"`
+	Reconcile  bool            `json:"reconcile,omitempty"`
+	Journal    []Entry         `json:"journal"`
+}
+type RoleConfig struct {
+	Command []string `json:"command"`
+	Timeout int      `json:"timeout_seconds"`
+}
+type Config struct {
+	Planner RoleConfig `json:"planner"`
+	Worker  RoleConfig `json:"worker"`
+	Guard   RoleConfig `json:"guard"`
+}
+type Result struct {
+	Outcome    string          `json:"outcome"`
+	Summary    string          `json:"summary"`
+	Reason     string          `json:"reason"`
+	Assignment json.RawMessage `json:"assignment"`
+	Evidence   json.RawMessage `json:"evidence"`
+	Artifacts  []string        `json:"artifacts"`
+}
+
+func die(e error) { fmt.Fprintln(os.Stderr, e); os.Exit(1) }
+func workspace(p string) (string, error) {
+	if p != "" {
+		return filepath.Abs(p)
+	}
+	d, e := os.Getwd()
+	if e != nil {
+		return "", e
+	}
+	c := exec.Command("git", "rev-parse", "--show-toplevel")
+	c.Dir = d
+	b, e := c.Output()
+	if e == nil {
+		return strings.TrimSpace(string(b)), nil
+	}
+	return d, nil
+}
+func atomic(path string, b []byte) error {
+	dir := filepath.Dir(path)
+	stageDir := dir
+	if parts := strings.SplitN(path, string(os.PathSeparator)+".agent-goal"+string(os.PathSeparator), 2); len(parts) == 2 {
+		stageDir = filepath.Join(parts[0], "tmp")
+	}
+	if e := os.MkdirAll(stageDir, 0700); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(stageDir, "agent-goal-state-")
+	if e != nil {
+		return e
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if _, e = f.Write(b); e == nil {
+		e = f.Sync()
+	}
+	if ce := f.Close(); e == nil {
+		e = ce
+	}
+	if e != nil {
+		return e
+	}
+	if e = os.Rename(name, path); e != nil {
+		return e
+	}
+	d, e := os.Open(dir)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	return d.Sync()
+}
+func save(path string, s *State) error {
+	b, e := json.MarshalIndent(s, "", "  ")
+	if e != nil {
+		return e
+	}
+	return atomic(path, append(b, '\n'))
+}
+func load(path string) (*State, error) {
+	b, e := os.ReadFile(path)
+	if e != nil {
+		return nil, e
+	}
+	var s State
+	if e = json.Unmarshal(b, &s); e != nil {
+		return nil, e
+	}
+	if s.Version != 1 {
+		return nil, fmt.Errorf("unsupported state schema in %s", path)
+	}
+	return &s, nil
+}
+func initStore(root string) (string, error) {
+	p := filepath.Join(root, ".agent-goal")
+	if e := os.MkdirAll(p, 0700); e != nil {
+		return "", e
+	}
+	ig := filepath.Join(p, ".gitignore")
+	b, e := os.ReadFile(ig)
+	if e != nil && !os.IsNotExist(e) {
+		return "", e
+	}
+	if strings.TrimSpace(string(b)) != "*" && !strings.HasSuffix(strings.TrimSpace(string(b)), "\n*") {
+		if len(b) > 0 && b[len(b)-1] != '\n' {
+			b = append(b, '\n')
+		}
+		b = append(b, []byte("*\n")...)
+		if e = atomic(ig, b); e != nil {
+			return "", e
+		}
+	}
+	return p, nil
+}
+
+var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+
+func main() {
+	if e := run(os.Args[1:]); e != nil {
+		die(e)
+	}
+}
+func run(args []string) error {
+	if len(args) < 2 {
+		return errors.New("usage: agent-goal register|run|status|journal ID [options]")
+	}
+	op, id := args[0], args[1]
+	if !validID.MatchString(id) {
+		return errors.New("invalid goal ID")
+	}
+	fs := flag.NewFlagSet(op, flag.ContinueOnError)
+	ws := fs.String("workspace", "", "workspace")
+	rounds := fs.Int("rounds", 5, "round limit")
+	note := fs.String("note", "", "operator note")
+	reconcile := fs.String("reconcile", "", "worker reconciliation")
+	rest := args[2:]
+	goalFile := ""
+	if op == "register" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+		goalFile = rest[0]
+		rest = rest[1:]
+	}
+	if e := fs.Parse(rest); e != nil {
+		return e
+	}
+	root, e := workspace(*ws)
+	if e != nil {
+		return e
+	}
+	store := filepath.Join(root, ".agent-goal")
+	dir := filepath.Join(store, id)
+	statePath := filepath.Join(dir, "state.json")
+	if op == "register" {
+		if goalFile == "" {
+			return errors.New("goal file required")
+		}
+		b, e := os.ReadFile(goalFile)
+		if e != nil {
+			return e
+		}
+		if strings.TrimSpace(string(b)) == "" {
+			return errors.New("empty goal")
+		}
+		if !validUTF8(b) {
+			return errors.New("goal must be UTF-8")
+		}
+		store, e = initStore(root)
+		if e != nil {
+			return e
+		}
+		if _, e = os.Stat(dir); e == nil {
+			return errors.New("goal already exists")
+		} else if !os.IsNotExist(e) {
+			return e
+		}
+		stageDir := filepath.Join(root, "tmp")
+		if e = os.MkdirAll(stageDir, 0700); e != nil {
+			return e
+		}
+		staging, e := os.MkdirTemp(stageDir, "agent-goal-register-")
+		if e != nil {
+			return e
+		}
+		defer os.RemoveAll(staging)
+		if e = os.WriteFile(filepath.Join(staging, "goal.md"), b, 0600); e != nil {
+			return e
+		}
+		s := State{Version: 1, ID: id, Status: "registered", Phase: "planner", Round: 1, Attempt: 1, Journal: []Entry{}}
+		if e = save(filepath.Join(staging, "state.json"), &s); e != nil {
+			return e
+		}
+		return os.Rename(staging, dir)
+	}
+	s, e := load(statePath)
+	if e != nil {
+		return fmt.Errorf("%s: %w", statePath, e)
+	}
+	if op == "status" {
+		fmt.Printf("%s: %s, phase %s", id, s.Status, s.Phase)
+		if s.InFlight != nil {
+			fmt.Print(" (interrupted or in flight)")
+		}
+		if s.Reason != "" {
+			fmt.Printf("; %s", s.Reason)
+		}
+		fmt.Println()
+		return nil
+	}
+	if op == "journal" {
+		for _, j := range s.Journal {
+			fmt.Printf("%04d/%02d %s %s: %s %s\n", j.Round, j.Attempt, j.Role, j.Outcome, j.Summary, strings.Join(j.References, " "))
+		}
+		return nil
+	}
+	if op != "run" {
+		return errors.New("unknown command")
+	}
+	if *rounds < 1 {
+		return errors.New("rounds must be positive")
+	}
+	lock, e := os.OpenFile(filepath.Join(store, "run.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		return errors.New("workspace is locked")
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	// Re-read after acquiring the workspace lock.
+	s, e = load(statePath)
+	if e != nil {
+		return e
+	}
+	entries, e := os.ReadDir(store)
+	if e != nil {
+		return e
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() || ent.Name() == id || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		other, er := load(filepath.Join(store, ent.Name(), "state.json"))
+		if er != nil {
+			return er
+		}
+		if other.Reconcile || (other.InFlight != nil && other.InFlight.Role == "worker") {
+			return fmt.Errorf("goal %s needs worker reconciliation", ent.Name())
+		}
+	}
+	if s.Status == "complete" {
+		fmt.Println("complete")
+		return nil
+	}
+	if s.InFlight != nil {
+		if s.InFlight.Role == "worker" {
+			s.Reconcile = true
+		}
+		s.InFlight = nil
+	}
+	if s.Reconcile {
+		if strings.TrimSpace(*reconcile) == "" {
+			s.Status = "paused"
+			s.Reason = "worker requires reconciliation"
+			if e = save(statePath, s); e != nil {
+				return e
+			}
+			return errors.New(s.Reason)
+		}
+		s.Reconcile = false
+		s.Phase = "planner"
+		s.Findings = json.RawMessage(mustJSON(map[string]string{"reconciliation": *reconcile}))
+		s.Journal = append(s.Journal, entry(s, "operator", "reconciled", *reconcile, nil))
+	} else if *reconcile != "" {
+		return errors.New("no worker needs reconciliation")
+	}
+	if *note != "" {
+		s.Journal = append(s.Journal, entry(s, "operator", "note", *note, nil))
+		s.Findings = json.RawMessage(mustJSON(map[string]string{"note": *note}))
+	}
+	if s.Phase == "paused" {
+		s.Phase = "planner"
+	}
+	s.Status = "running"
+	s.Reason = ""
+	if e = save(statePath, s); e != nil {
+		return e
+	}
+	b, e := os.ReadFile(filepath.Join(root, "agent-goal.json"))
+	if e != nil {
+		return e
+	}
+	var cfg Config
+	if e = json.Unmarshal(b, &cfg); e != nil {
+		return e
+	}
+	for _, c := range []RoleConfig{cfg.Planner, cfg.Worker, cfg.Guard} {
+		if len(c.Command) == 0 || c.Timeout < 0 {
+			return errors.New("invalid role configuration")
+		}
+		if _, e = exec.LookPath(c.Command[0]); e != nil && !strings.Contains(c.Command[0], "/") {
+			return e
+		}
+	}
+	goal, e := os.ReadFile(filepath.Join(dir, "goal.md"))
+	if e != nil {
+		return e
+	}
+	startRound := s.Round
+	started := 0
+	for {
+		if s.Phase == "planner" {
+			if started >= *rounds {
+				s.Status = "paused"
+				s.Reason = "round limit reached"
+				return save(statePath, s)
+			}
+			if s.Round > startRound || s.Attempt == 1 {
+				started++
+			}
+		}
+		role := s.Phase
+		mode := ""
+		if strings.HasPrefix(role, "guard-") {
+			mode = strings.TrimPrefix(role, "guard-")
+			role = "guard"
+		}
+		c := cfg.Planner
+		if role == "worker" {
+			c = cfg.Worker
+		}
+		if role == "guard" {
+			c = cfg.Guard
+		}
+		rd := filepath.Join(dir, "rounds", fmt.Sprintf("%04d", s.Round))
+		if e = os.MkdirAll(rd, 0700); e != nil {
+			return e
+		}
+		prefix := fmt.Sprintf("%02d-%s-", s.Attempt, role)
+		flight := &Flight{role, s.Round, s.Attempt, filepath.Join(rd, prefix)}
+		s.InFlight = flight
+		s.Attempt++
+		if e = save(statePath, s); e != nil {
+			return e
+		}
+		req := map[string]interface{}{"version": 1, "role": role, "goal_id": id, "goal": string(goal), "workspace": root, "round": flight.Round, "attempt": flight.Attempt, "round_directory": rd, "attempt_prefix": flight.Prefix, "journal_path": statePath, "journal": s.Journal, "assignment": s.Assignment, "report": s.Report, "findings": s.Findings, "mode": mode}
+		rb := mustJSON(req)
+		if e = os.WriteFile(flight.Prefix+"request.json", rb, 0600); e != nil {
+			return e
+		}
+		out, stderr, startedCmd, callErr := invoke(root, c, rb)
+		if e = os.WriteFile(flight.Prefix+"stdout.log", out, 0600); e != nil {
+			return e
+		}
+		if e = os.WriteFile(flight.Prefix+"stderr.log", stderr, 0600); e != nil {
+			return e
+		}
+		var result Result
+		if callErr == nil {
+			callErr = json.Unmarshal(out, &result)
+		}
+		if callErr == nil {
+			callErr = validate(root, role, result)
+		}
+		if callErr != nil {
+			s.InFlight = nil
+			s.Status = "paused"
+			s.Reason = callErr.Error()
+			if role == "worker" && startedCmd {
+				s.Reconcile = true
+				s.Reason = "worker requires reconciliation: " + s.Reason
+			}
+			s.Journal = append(s.Journal, entryFlight(flight, "failed", s.Reason, []string{flight.Prefix + "stdout.log", flight.Prefix + "stderr.log"}))
+			if e = save(statePath, s); e != nil {
+				return e
+			}
+			return errors.New(s.Reason)
+		}
+		if e = os.WriteFile(flight.Prefix+"result.json", out, 0600); e != nil {
+			return e
+		}
+		s.InFlight = nil
+		s.Journal = append(s.Journal, entryFlight(flight, result.Outcome, result.Summary, []string{flight.Prefix + "result.json", flight.Prefix + "stderr.log"}))
+		fmt.Printf("%s: %s - %s (%s)\n", role, result.Outcome, result.Summary, flight.Prefix)
+		switch role {
+		case "planner":
+			switch result.Outcome {
+			case "work":
+				s.Assignment = result.Assignment
+				s.Phase = "worker"
+			case "complete":
+				s.Findings = out
+				s.Phase = "guard-final"
+			case "blocked":
+				s.Phase = "paused"
+				s.Status = "paused"
+				s.Reason = result.Reason
+			}
+		case "worker":
+			s.Report = out
+			s.Phase = "guard-assignment"
+		case "guard":
+			s.Findings = out
+			if result.Outcome == "blocked" {
+				s.Phase = "paused"
+				s.Status = "paused"
+				s.Reason = result.Reason
+			} else if mode == "final" && result.Outcome == "verified" {
+				s.Status = "complete"
+				s.Phase = "complete"
+			} else {
+				s.Round++
+				s.Attempt = 1
+				s.Phase = "planner"
+			}
+		}
+		if e = save(statePath, s); e != nil {
+			return e
+		}
+		if s.Status != "running" {
+			return nil
+		}
+	}
+}
+func mustJSON(v interface{}) []byte {
+	b, e := json.Marshal(v)
+	if e != nil {
+		panic(e)
+	}
+	return b
+}
+func validUTF8(b []byte) bool { return utf8.Valid(b) }
+func entry(s *State, role, outcome, summary string, refs []string) Entry {
+	return Entry{s.Round, s.Attempt, role, time.Now().UTC().Format(time.RFC3339), outcome, strings.ReplaceAll(summary, "\n", " "), refs}
+}
+func entryFlight(f *Flight, outcome, summary string, refs []string) Entry {
+	return Entry{f.Round, f.Attempt, f.Role, time.Now().UTC().Format(time.RFC3339), outcome, strings.ReplaceAll(summary, "\n", " "), refs}
+}
+func invoke(root string, c RoleConfig, input []byte) ([]byte, []byte, bool, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	cancel := func() {}
+	if c.Timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(c.Timeout)*time.Second)
+	}
+	defer cancel()
+	cmd := exec.Command(c.Command[0], c.Command[1:]...)
+	cmd.Dir = root
+	cmd.Stdin = strings.NewReader(string(input))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var out, errout limitedBuffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errout
+	if e := cmd.Start(); e != nil {
+		return nil, nil, false, e
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var e error
+	select {
+	case e = <-done:
+	case <-ctx.Done():
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-done
+		e = ctx.Err()
+	}
+	if out.exceeded {
+		e = errors.New("stdout exceeds limit")
+	}
+	return out.Bytes(), errout.Bytes(), true, e
+}
+
+type limitedBuffer struct {
+	data     []byte
+	exceeded bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	const limit = 1 << 20
+	if len(b.data)+n > limit {
+		b.exceeded = true
+		p = p[:maxInt(0, limit-len(b.data))]
+	}
+	b.data = append(b.data, p...)
+	return n, nil
+}
+func (b *limitedBuffer) Bytes() []byte { return b.data }
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+func validate(root, role string, r Result) error {
+	if strings.TrimSpace(r.Summary) == "" {
+		return errors.New("missing summary")
+	}
+	switch role {
+	case "planner":
+		if r.Outcome != "work" && r.Outcome != "complete" && r.Outcome != "blocked" {
+			return errors.New("invalid planner outcome")
+		}
+		if r.Outcome == "work" && (len(r.Assignment) == 0 || string(r.Assignment) == "null") {
+			return errors.New("missing assignment")
+		}
+		if r.Outcome == "complete" && (len(r.Evidence) == 0 || string(r.Evidence) == "null") {
+			return errors.New("missing completion evidence")
+		}
+	case "worker":
+		if r.Outcome != "reported" {
+			return errors.New("invalid worker outcome")
+		}
+	case "guard":
+		if r.Outcome != "verified" && r.Outcome != "needs_work" && r.Outcome != "blocked" {
+			return errors.New("invalid guard outcome")
+		}
+	}
+	if r.Outcome == "blocked" && strings.TrimSpace(r.Reason) == "" {
+		return errors.New("missing blocked reason")
+	}
+	for _, p := range r.Artifacts {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(root, p)
+		}
+		real, e := filepath.EvalSymlinks(p)
+		if e != nil {
+			return e
+		}
+		rel, e := filepath.Rel(root, real)
+		if e != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return errors.New("artifact outside workspace")
+		}
+		if _, e = os.Stat(real); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+var _ io.Writer = (*limitedBuffer)(nil)
