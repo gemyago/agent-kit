@@ -11,11 +11,11 @@ Build `agent-goal` as a small Go CLI using local files and user-configured comma
 | Agent Orchestrator | Has persistent runs, typed actions, a reviewer, and a CLI. Its orchestration engine runs in a local Node.js daemon with specific agent backends. [Project overview](https://github.com/ralphkrauss/agent-orchestrator) · [Orchestration engine](https://github.com/ralphkrauss/agent-orchestrator/blob/main/docs/orchestration.md) |
 | LangGraph and Temporal | LangGraph offers Python graph checkpoints. Temporal offers durable workflow history and a Go SDK backed by the Temporal Service. Each can implement the loop while leaving the goal interface and command adapters to us. [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence) · [Temporal Go SDK](https://docs.temporal.io/develop/go) |
 
-Start with one foreground process on macOS and Linux, one goal running per workspace, and a fixed loop. Keep the CLI separate from the existing skills and installer. Defer a server, parallel workers, configurable workflow graphs, and a database until the local loop has been used on real goals.
+Start with one foreground process on macOS and Linux, one goal running per workspace, and a fixed loop. Put the Go module, plan, and trial goal under `experimental/agent-goal/`, separate from the skills and installer. Defer a server, parallel workers, configurable workflow graphs, and a database until the local loop has been used on real goals.
 
 ## Operator workflow
 
-Run the commands from the workspace root. Goal IDs are unique within that workspace.
+Use the current Git worktree root as the workspace root, or the current directory outside a Git checkout. An explicit `--workspace <path>` overrides detection. Resolve the root once and use it for the role commands, config, state, and run lock. Goal IDs are unique within that workspace.
 
 ```bash
 agent-goal register report-export ./report-export.md
@@ -62,26 +62,34 @@ Read `agent-goal.json` from the workspace. It maps each role to an executable an
 }
 ```
 
-- Start each configured command directly in the workspace with a fresh invocation. Send one versioned JSON request on stdin with the role, goal ID and text, workspace, round and attempt IDs, journal path, recent summaries, and phase-specific context. The guard also receives its mode and the claims to inspect. Include the current assignment and report on resume. Keep large files out of the request and pass their paths.
+- Start each configured command directly in the workspace with a fresh invocation. Send one versioned JSON request on stdin with the role, goal ID and text, workspace, round and attempt IDs, round directory and attempt filename prefix, journal path, recent summaries, and phase-specific context. The guard also receives its mode and the claims to inspect. Include the current assignment and report on resume. Keep large files out of the request and pass their paths.
 - Require one bounded JSON result on stdout and a zero exit status. Save stderr and raw stdout for inspection. Validate required fields, role-specific outcomes, and artifact paths before advancing. Resolve evidence references within the workspace and capture durable copies of essential check output in the attempt directory. A missing evidence file can support `needs_work` when documented as a finding.
-- Keep role instructions in the CLI and translation to harness-specific prompts, flags, and outputs in the adapter. Use read-only workspace access for planning and guarding where the harness supports it. The CLI owns state files. The worker edits the task workspace and may write evidence to its assigned artifact directory.
+- Keep role instructions in the CLI and translation to harness-specific prompts, flags, and outputs in the adapter. Use read-only workspace access for planning and guarding where the harness supports it. The CLI owns state files. The worker edits the task workspace and may write evidence in the shared round directory using its assigned filename prefix.
 
 ## Local state and journal
 
+On first registration, create `.agent-goal/` in the resolved workspace root. Before writing any goal data, create `.agent-goal/.gitignore` with a single `*` rule. The rule ignores the store contents, including the ignore file itself. If the file already exists, retain its lines and ensure `*` is the final rule. Keep this initialization idempotent and local to the store.
+
 ```text
 .agent-goal/
+  .gitignore
   run.lock
   report-export/
     goal.md
     state.json
     rounds/
       0001/
-        01-planner/
-        02-worker/
-        03-guard/
+        01-planner-request.json
+        01-planner-result.json
+        02-worker-request.json
+        02-worker-result.json
+        02-worker-stderr.log
+        03-guard-request.json
+        03-guard-result.json
+        03-guard-evidence.txt
 ```
 
-`state.json` is the authoritative record. It contains a schema version, goal ID, status, phase, current assignment and result references, next round and attempt numbers, any in-flight call, and a compact journal. Each entry has a round and attempt number, role, time, outcome, one-line summary, and references. Use the same journal for pauses and operator input. Store requests, raw output, and evidence in the attempt directory. Each retry gets a new directory. Keep goal data out of Git and use workspace `tmp/` for staging and test fixtures.
+`state.json` is the authoritative record. It contains a schema version, goal ID, status, phase, current assignment and result references, next round and attempt numbers, any in-flight call, and a compact journal. Each entry has a round and attempt number, role, time, outcome, one-line summary, and references. Use the same journal for pauses and operator input. Store requests, results, logs, and evidence directly in the numbered round directory with an `<attempt>-<role>-` filename prefix. A guard retry in round `0001` uses `04-guard-`, so the prior attempt's files remain available. Use workspace `tmp/` for staging and test fixtures.
 
 Before starting a command, commit its attempt ID and in-flight phase. After it exits, finish writing the attempt files, then atomically replace `state.json` with the validated result, next phase, and journal entry together. Use a synced staged file, a same-filesystem rename, and sync the destination directory. Publish a new goal only after its definition and initial state have been written. Keeping the cursor and journal together makes it possible to inspect the last committed result without reconciling two logs.
 
@@ -101,9 +109,9 @@ Design the first real goal around inspectable local work. For a future goal with
 
 ## Build and validate
 
-1. **Goal records and CLI.** Add registration, status, journal, locking, and atomic state publication. Verify that restarting the CLI preserves the goal and its history.
+1. **Goal records and CLI.** Add registration, status, journal, locking, and atomic state publication. Verify that restarting the CLI preserves the goal and its history. Run from a workspace subdirectory and confirm that the store appears at the root and stays out of `git status --untracked-files=all`.
 2. **Fixed loop with fake commands.** Implement the transition table, request and result types, and guard modes. Drive a goal through work, a guard finding, replanning, and final verification. Also test a goal whose criteria are already met. Use this same fixture to confirm a worker's output cannot directly complete a goal.
 3. **Recovery and logs.** Add timeouts, an explicit round limit, reconciliation, and attempt paths. Exercise interruption before and after each checkpoint, concurrent starts, malformed output, a failed state write, and a worker that edits a file before dying. Verify that committed worker work goes to the guard and uncertain worker work requires operator input.
-4. **Real adapter trial.** Use one user-selected harness on a disposable workspace with a small goal and observable criteria. Inspect the journal and evidence after pausing and resuming. Swap one role to a different command using only config, and run another goal.
+4. **Real adapter trial.** Configure Codex with the `luna` model for all three roles. In a disposable checkout under the repository's `tmp/`, register the [README skill-link checker goal](trial-goal.md). It breaks a real maintenance task into three independently verifiable assignments. Run with `--rounds 1`, inspect the first worker and guard records, then resume to completion. Confirm the journal shows the three assignments and a final guard verdict. The Codex command and model selection belong in the adapter configuration.
 
-The first release is ready when a fresh process can resume a registered goal, every role outcome is traceable from a short journal entry to its logs, an interrupted worker cannot replay silently, and final completion requires a supported guard verdict. Run `go test ./...` once the CLI exists and keep the repository's existing Python installation suite passing.
+The first release is ready when a fresh process can resume a registered goal, every role outcome is traceable from a short journal entry to its logs, an interrupted worker cannot replay silently, and final completion requires a supported guard verdict. Run `go test ./...` from `experimental/agent-goal/` once the CLI exists and keep the repository's existing Python installation suite passing.
