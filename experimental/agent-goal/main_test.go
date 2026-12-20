@@ -113,3 +113,72 @@ func TestArtifactValidation(t *testing.T) {
 		t.Fatal("directory accepted")
 	}
 }
+
+func TestStructuredRoleResults(t *testing.T) {
+	for _, raw := range []string{`{}`, `[]`, `" "`, `{"criterion":[]}`, `[null]`, `42`, `{"x":" "}`} {
+		for _, role := range []string{"planner", "guard"} {
+			r := Result{Outcome: "complete", Summary: "ready", Evidence: []byte(raw)}
+			if role == "guard" {
+				r.Outcome = "verified"
+			}
+			if validate(".", role, r) == nil {
+				t.Errorf("%s accepted evidence %s", role, raw)
+			}
+		}
+		if validate(".", "planner", Result{Outcome: "work", Summary: "task", Assignment: []byte(raw)}) == nil {
+			t.Errorf("accepted assignment %s", raw)
+		}
+	}
+	for _, raw := range []string{`"checked"`, `{"criterion":["observed"]}`} {
+		if !meaningfulText([]byte(raw)) {
+			t.Errorf("rejected %s", raw)
+		}
+	}
+	if validate(".", "worker", Result{Outcome: "reported", Summary: " "}) == nil {
+		t.Fatal("accepted blank report")
+	}
+}
+
+func TestRoundLimitResume(t *testing.T) {
+	root, _ := filepath.Abs("../../tmp")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(root, "agent-goal-rounds-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	goal := filepath.Join(dir, "goal.md")
+	if err := os.WriteFile(goal, []byte("done"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"planner":{"command":["/bin/sh","-c","if [ -f planned ]; then echo '{\"outcome\":\"complete\",\"summary\":\"done\",\"evidence\":\"checked\"}'; else touch planned; echo '{\"outcome\":\"work\",\"summary\":\"task\",\"assignment\":{\"task\":\"edit\"}}'; fi"]},"worker":{"command":["/bin/sh","-c","echo '{\"outcome\":\"reported\",\"summary\":\"changed and checked\"}'"]},"guard":{"command":["/bin/sh","-c","echo '{\"outcome\":\"verified\",\"summary\":\"checked\",\"evidence\":\"observed\"}'"]}}`
+	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, ".agent-goal", "test", "state.json")
+	if err := run([]string{"run", "test", "--workspace", dir, "--rounds", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := load(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Status != "paused" || s.Phase != "planner" || len(s.Journal) != 3 {
+		t.Fatalf("first run: %+v", s)
+	}
+	if err := run([]string{"run", "test", "--workspace", dir, "--rounds", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	s, err = load(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Status != "complete" || len(s.Journal) != 5 {
+		t.Fatalf("resume: %+v", s)
+	}
+}

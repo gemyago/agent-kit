@@ -161,9 +161,9 @@ func initStore(root string) (string, error) {
 }
 
 var roleInstructions = map[string]string{
-	"planner": "Inspect the goal, workspace, journal and findings. Return a JSON object with outcome and summary. For work include assignment with bounded task, scope and acceptance criteria. For complete include evidence for each goal criterion. For blocked include reason. Do not edit the workspace.",
-	"worker":  "Perform the assignment within scope. Return a JSON object with outcome reported and summary describing changes, checks and unfinished work. List evidence files in artifacts.",
-	"guard":   "Independently inspect the workspace and claims. In assignment mode check the worker report; in final mode check each goal criterion. Return JSON with outcome verified, needs_work or blocked, summary and evidence of observations or findings; include reason when blocked and evidence paths in artifacts. Do not edit the workspace.",
+	"planner": "Inspect the goal, workspace, journal and findings. Return a JSON object with outcome and summary. For work include assignment as a nonblank string or a nonempty object or array of nonblank strings describing the bounded task, scope and acceptance criteria. For complete include evidence in the same shape for each goal criterion. For blocked include reason. Do not edit the workspace.",
+	"worker":  "Perform the assignment within scope. Return a JSON object with outcome reported and a nonblank summary describing changes, checks and unfinished work; this result is the report. List evidence files in artifacts.",
+	"guard":   "Independently inspect the workspace and claims. In assignment mode check the worker report; in final mode check each goal criterion. Return JSON with outcome verified, needs_work or blocked, summary and, unless blocked, evidence of observations or findings as a nonblank string or a nonempty object or array of nonblank strings; include reason when blocked and evidence paths in artifacts. Do not edit the workspace.",
 }
 
 var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
@@ -564,6 +564,45 @@ func maxInt(a, b int) int {
 	}
 	return b
 }
+
+// meaningfulText accepts text or nonempty structured collections of text.
+func meaningfulText(raw json.RawMessage) bool {
+	var value interface{}
+	if json.Unmarshal(raw, &value) != nil {
+		return false
+	}
+	var valid func(interface{}) bool
+	valid = func(v interface{}) bool {
+		switch x := v.(type) {
+		case string:
+			return strings.TrimSpace(x) != ""
+		case []interface{}:
+			if len(x) == 0 {
+				return false
+			}
+			for _, item := range x {
+				if !valid(item) {
+					return false
+				}
+			}
+			return true
+		case map[string]interface{}:
+			if len(x) == 0 {
+				return false
+			}
+			for key, item := range x {
+				if strings.TrimSpace(key) == "" || !valid(item) {
+					return false
+				}
+			}
+			return true
+		default:
+			return false
+		}
+	}
+	return valid(value)
+}
+
 func validate(root, role string, r Result) error {
 	if strings.TrimSpace(r.Summary) == "" {
 		return errors.New("missing summary")
@@ -573,10 +612,10 @@ func validate(root, role string, r Result) error {
 		if r.Outcome != "work" && r.Outcome != "complete" && r.Outcome != "blocked" {
 			return errors.New("invalid planner outcome")
 		}
-		if r.Outcome == "work" && (len(r.Assignment) == 0 || string(r.Assignment) == "null") {
+		if r.Outcome == "work" && !meaningfulText(r.Assignment) {
 			return errors.New("missing assignment")
 		}
-		if r.Outcome == "complete" && (len(r.Evidence) == 0 || string(r.Evidence) == "null") {
+		if r.Outcome == "complete" && !meaningfulText(r.Evidence) {
 			return errors.New("missing completion evidence")
 		}
 	case "worker":
@@ -587,7 +626,7 @@ func validate(root, role string, r Result) error {
 		if r.Outcome != "verified" && r.Outcome != "needs_work" && r.Outcome != "blocked" {
 			return errors.New("invalid guard outcome")
 		}
-		if r.Outcome != "blocked" && (len(r.Evidence) == 0 || string(r.Evidence) == "null" || string(r.Evidence) == `""`) {
+		if r.Outcome != "blocked" && !meaningfulText(r.Evidence) {
 			return errors.New("missing guard evidence")
 		}
 	}
