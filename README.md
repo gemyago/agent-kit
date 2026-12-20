@@ -4,6 +4,8 @@ Gemyago's skills for AI and agentic workflows.
 
 ## Available skills
 
+- [gak-live-programming](skills/gak-live-programming/SKILL.md): Practice coding interviews with runnable tests.
+
 - [gak-crew-manager](skills/gak-crew-manager/SKILL.md): Coordinate workers through assignments, handoffs, and verification.
 - [gak-crew-explore](skills/gak-crew-explore/SKILL.md): Explore a task and prepare a brief for the crew manager.
 - [gak-crew-compact](skills/gak-crew-compact/SKILL.md): Compact a crew task into a snapshot and continue in a new manager session.

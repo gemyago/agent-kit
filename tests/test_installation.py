@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILLS = {"gak-checkpoint", "gak-crew-compact", "gak-crew-explore", "gak-crew-manager"}
+SKILLS = {"gak-live-programming", "gak-checkpoint", "gak-crew-compact", "gak-crew-explore", "gak-crew-manager"}
 
 
 def run(*args, env=None, cwd=None):
