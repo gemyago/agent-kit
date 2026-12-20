@@ -160,6 +160,12 @@ func initStore(root string) (string, error) {
 	return p, nil
 }
 
+var roleInstructions = map[string]string{
+	"planner": "Inspect the goal, workspace, journal and findings. Return a JSON object with outcome and summary. For work include assignment with bounded task, scope and acceptance criteria. For complete include evidence for each goal criterion. For blocked include reason. Do not edit the workspace.",
+	"worker":  "Perform the assignment within scope. Return a JSON object with outcome reported and summary describing changes, checks and unfinished work. List evidence files in artifacts.",
+	"guard":   "Independently inspect the workspace and claims. In assignment mode check the worker report; in final mode check each goal criterion. Return JSON with outcome verified, needs_work or blocked, summary and evidence of observations or findings; include reason when blocked and evidence paths in artifacts. Do not edit the workspace.",
+}
+
 var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 
 func main() {
@@ -327,11 +333,6 @@ func run(args []string) error {
 	if s.Phase == "paused" {
 		s.Phase = "planner"
 	}
-	s.Status = "running"
-	s.Reason = ""
-	if e = save(statePath, s); e != nil {
-		return e
-	}
 	b, e := os.ReadFile(filepath.Join(root, "agent-goal.json"))
 	if e != nil {
 		return e
@@ -340,16 +341,26 @@ func run(args []string) error {
 	if e = json.Unmarshal(b, &cfg); e != nil {
 		return e
 	}
-	for _, c := range []RoleConfig{cfg.Planner, cfg.Worker, cfg.Guard} {
+	for _, c := range []*RoleConfig{&cfg.Planner, &cfg.Worker, &cfg.Guard} {
 		if len(c.Command) == 0 || c.Timeout < 0 {
 			return errors.New("invalid role configuration")
 		}
-		if _, e = exec.LookPath(c.Command[0]); e != nil && !strings.Contains(c.Command[0], "/") {
-			return e
+		if strings.Contains(c.Command[0], "/") && !filepath.IsAbs(c.Command[0]) {
+			c.Command[0] = filepath.Join(root, c.Command[0])
 		}
+		path, err := exec.LookPath(c.Command[0])
+		if err != nil {
+			return fmt.Errorf("invalid command %q: %w", c.Command[0], err)
+		}
+		c.Command[0] = path
 	}
 	goal, e := os.ReadFile(filepath.Join(dir, "goal.md"))
 	if e != nil {
+		return e
+	}
+	s.Status = "running"
+	s.Reason = ""
+	if e = save(statePath, s); e != nil {
 		return e
 	}
 	startRound := s.Round
@@ -389,7 +400,7 @@ func run(args []string) error {
 		if e = save(statePath, s); e != nil {
 			return e
 		}
-		req := map[string]interface{}{"version": 1, "role": role, "goal_id": id, "goal": string(goal), "workspace": root, "round": flight.Round, "attempt": flight.Attempt, "round_directory": rd, "attempt_prefix": flight.Prefix, "journal_path": statePath, "journal": s.Journal, "assignment": s.Assignment, "report": s.Report, "findings": s.Findings, "mode": mode}
+		req := map[string]interface{}{"instructions": roleInstructions[role], "version": 1, "role": role, "goal_id": id, "goal": string(goal), "workspace": root, "round": flight.Round, "attempt": flight.Attempt, "round_directory": rd, "attempt_prefix": flight.Prefix, "journal_path": statePath, "journal": s.Journal, "assignment": s.Assignment, "report": s.Report, "findings": s.Findings, "mode": mode}
 		rb := mustJSON(req)
 		if e = os.WriteFile(flight.Prefix+"request.json", rb, 0600); e != nil {
 			return e
@@ -422,8 +433,21 @@ func run(args []string) error {
 			}
 			return errors.New(s.Reason)
 		}
-		if e = os.WriteFile(flight.Prefix+"result.json", out, 0600); e != nil {
+		if e = atomic(flight.Prefix+"result.json", out); e != nil {
 			return e
+		}
+		for i, artifact := range result.Artifacts {
+			path := artifact
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(root, path)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return fmt.Errorf("copy artifact %s: %w", path, err)
+			}
+			if err = atomic(fmt.Sprintf("%sevidence-%02d.txt", flight.Prefix, i+1), data); err != nil {
+				return err
+			}
 		}
 		s.InFlight = nil
 		s.Journal = append(s.Journal, entryFlight(flight, result.Outcome, result.Summary, []string{flight.Prefix + "result.json", flight.Prefix + "stderr.log"}))
@@ -560,6 +584,9 @@ func validate(root, role string, r Result) error {
 	case "guard":
 		if r.Outcome != "verified" && r.Outcome != "needs_work" && r.Outcome != "blocked" {
 			return errors.New("invalid guard outcome")
+		}
+		if r.Outcome != "blocked" && (len(r.Evidence) == 0 || string(r.Evidence) == "null" || string(r.Evidence) == `""`) {
+			return errors.New("missing guard evidence")
 		}
 	}
 	if r.Outcome == "blocked" && strings.TrimSpace(r.Reason) == "" {
