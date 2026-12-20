@@ -23,7 +23,7 @@ func TestCompleteThroughGuard(t *testing.T) {
 	if err = os.WriteFile(goal, []byte("Done"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := `{"planner":{"command":["/bin/sh","-c","echo '{\"outcome\":\"complete\",\"summary\":\"ready\",\"evidence\":\"checked\"}'"]},"worker":{"command":["/bin/sh","-c","exit 1"]},"guard":{"command":["/bin/sh","-c","echo '{\"outcome\":\"verified\",\"summary\":\"verified\",\"evidence\":\"inspected\"}'"]}}`
+	cfg := `{"planner":{"command":["/bin/sh","-c","echo '{\"outcome\":\"complete\",\"summary\":\"ready\",\"evidence\":\"checked\",\"artifacts\":[\"input.md\"]}'"]},"worker":{"command":["/bin/sh","-c","exit 1"]},"guard":{"command":["/bin/sh","-c","echo '{\"outcome\":\"verified\",\"summary\":\"verified\",\"evidence\":\"inspected\"}'"]}}`
 	if err = os.WriteFile(filepath.Join(dir, "agent-goal.json"), []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -36,6 +36,9 @@ func TestCompleteThroughGuard(t *testing.T) {
 	s, err := load(filepath.Join(dir, ".agent-goal", "test", "state.json"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(s.Journal) > 0 && len(s.Journal[0].References) != 3 {
+		t.Fatalf("missing copied evidence reference: %+v", s.Journal[0])
 	}
 	if s.Status != "complete" || len(s.Journal) != 2 {
 		t.Fatalf("unexpected state: %+v", s)
@@ -75,5 +78,38 @@ func TestWorkerFailureRequiresReconciliationAcrossGoals(t *testing.T) {
 	}
 	if err := run([]string{"run", "first", "--workspace", dir}); err == nil {
 		t.Fatal("reconciliation required")
+	}
+}
+
+func TestArtifactValidation(t *testing.T) {
+	root, _ := filepath.Abs("../../tmp")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(root, "artifact-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	if _, missing, err := readArtifact(dir, "missing", true); err != nil || !missing {
+		t.Fatalf("missing: %v %v", missing, err)
+	}
+	if _, _, err := readArtifact(dir, "../missing", true); err == nil {
+		t.Fatal("outside missing path accepted")
+	}
+	if err := os.Symlink(root, filepath.Join(dir, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readArtifact(dir, "escape/missing", true); err == nil {
+		t.Fatal("symlink escape accepted")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "large"), make([]byte, (1<<20)+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readArtifact(dir, "large", false); err == nil {
+		t.Fatal("large artifact accepted")
+	}
+	if _, _, err := readArtifact(dir, ".", false); err == nil {
+		t.Fatal("directory accepted")
 	}
 }

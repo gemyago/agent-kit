@@ -436,21 +436,23 @@ func run(args []string) error {
 		if e = atomic(flight.Prefix+"result.json", out); e != nil {
 			return e
 		}
+		refs := []string{flight.Prefix + "result.json", flight.Prefix + "stderr.log"}
 		for i, artifact := range result.Artifacts {
-			path := artifact
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(root, path)
-			}
-			data, err := os.ReadFile(path)
+			data, missing, err := readArtifact(root, artifact, role == "guard" && result.Outcome == "needs_work")
 			if err != nil {
-				return fmt.Errorf("copy artifact %s: %w", path, err)
+				return fmt.Errorf("copy artifact %s: %w", artifact, err)
 			}
-			if err = atomic(fmt.Sprintf("%sevidence-%02d.txt", flight.Prefix, i+1), data); err != nil {
+			if missing {
+				continue
+			}
+			copyPath := fmt.Sprintf("%sevidence-%02d.txt", flight.Prefix, i+1)
+			if err = atomic(copyPath, data); err != nil {
 				return err
 			}
+			refs = append(refs, copyPath)
 		}
 		s.InFlight = nil
-		s.Journal = append(s.Journal, entryFlight(flight, result.Outcome, result.Summary, []string{flight.Prefix + "result.json", flight.Prefix + "stderr.log"}))
+		s.Journal = append(s.Journal, entryFlight(flight, result.Outcome, result.Summary, refs))
 		fmt.Printf("%s: %s - %s (%s)\n", role, result.Outcome, result.Summary, flight.Prefix)
 		switch role {
 		case "planner":
@@ -592,19 +594,11 @@ func validate(root, role string, r Result) error {
 	if r.Outcome == "blocked" && strings.TrimSpace(r.Reason) == "" {
 		return errors.New("missing blocked reason")
 	}
+	if len(r.Artifacts) > 32 {
+		return errors.New("too many artifacts")
+	}
 	for _, p := range r.Artifacts {
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(root, p)
-		}
-		real, e := filepath.EvalSymlinks(p)
-		if e != nil {
-			return e
-		}
-		rel, e := filepath.Rel(root, real)
-		if e != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return errors.New("artifact outside workspace")
-		}
-		if _, e = os.Stat(real); e != nil {
+		if _, _, e := readArtifact(root, p, role == "guard" && r.Outcome == "needs_work"); e != nil {
 			return e
 		}
 	}
@@ -612,3 +606,67 @@ func validate(root, role string, r Result) error {
 }
 
 var _ io.Writer = (*limitedBuffer)(nil)
+
+// readArtifact bounds copied evidence and validates even missing paths against the workspace.
+func readArtifact(root, name string, allowMissing bool) ([]byte, bool, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, false, errors.New("empty artifact path")
+	}
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, false, err
+	}
+	p := name
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(root, p)
+	}
+	p = filepath.Clean(p)
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil && allowMissing && os.IsNotExist(err) {
+		parent, pe := filepath.EvalSymlinks(filepath.Dir(p))
+		if pe != nil {
+			return nil, false, err
+		}
+		real = filepath.Join(parent, filepath.Base(p))
+		rel, re := filepath.Rel(root, real)
+		if re != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return nil, false, errors.New("artifact outside workspace")
+		}
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	rel, err := filepath.Rel(root, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return nil, false, errors.New("artifact outside workspace")
+	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, errors.New("artifact is not a regular file")
+	}
+	f, err := os.Open(real)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	info, err = f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, errors.New("artifact is not a regular file")
+	}
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if len(data) > limit {
+		return nil, false, errors.New("artifact exceeds limit")
+	}
+	return data, false, nil
+}
