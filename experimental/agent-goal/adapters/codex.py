@@ -13,8 +13,9 @@ ROLE_INSTRUCTIONS = {
         "criterion, or blocked with a reason."
     ),
     "worker": (
-        "Perform the assignment within scope. Report outcome done or partial, "
-        "summary of changes and checks, and any artifact paths in artifacts."
+        "Perform the assignment within scope. Use outcome reported, "
+        "with a summary of changes, checks and any incomplete work. "
+        "Include any artifact paths in artifacts."
     ),
     "guard": (
         "Independently inspect the workspace and evidence for the given mode. "
@@ -39,16 +40,16 @@ def main():
         if not isinstance(workspace, str) or not workspace:
             raise ValueError("workspace must be a path")
         prompt = (
-            "Execute the role described in the following agent-goal request. "
-            "Follow the goal and role context below. Return only a JSON object, "
-            "without Markdown fences. Use outcome and summary fields. " +
+           "Execute the role described in the following agent-goal request. "
+           "Follow the goal and role context below. Return only a JSON object, "
+           "without Markdown fences. Use outcome and summary fields. " +
             ROLE_INSTRUCTIONS[args.role] + "\n\n"
             + json.dumps(request, ensure_ascii=False)
         )
         sandbox = "workspace-write" if args.role == "worker" else "read-only"
         command = [
-            "codex", "exec", "--ephemeral", "--color", "never",
-            "--model", args.model, "--sandbox", sandbox, "--cd", workspace, "-",
+           "codex", "exec", "--ephemeral", "--color", "never",
+           "--model", args.model, "--sandbox", sandbox, "--cd", workspace, "-",
         ]
         # In non-JSON mode Codex writes the final message to stdout and
         # diagnostics to stderr. Keep stderr connected to the caller.
