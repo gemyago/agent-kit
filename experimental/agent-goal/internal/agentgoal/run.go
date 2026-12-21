@@ -509,7 +509,7 @@ func outputSchema(role string) ([]byte, error) {
 		"outcome":    map[string]interface{}{"type": "string", "enum": outcomes},
 		"summary":    map[string]interface{}{"type": "string", "description": "Nonblank summary of the result."},
 		"assignment": map[string]interface{}{"type": "string", "description": "For planner work, describe task, scope and acceptance criteria; otherwise empty."},
-		"evidence":   map[string]interface{}{"type": "string", "description": "For planner completion or guard verification, describe concrete observations for each criterion; otherwise empty."},
+		"evidence":   map[string]interface{}{"type": "string", "description": "For planner completion or final guard review, enumerate every criterion and milestone in the full goal with concrete observations; for assignment guard review, describe observations for that assignment; otherwise empty."},
 		"reason":     map[string]interface{}{"type": "string", "description": "For blocked, explain why; otherwise empty."},
 		"artifacts":  map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Existing workspace file paths supporting the result, or an empty array."},
 	}
