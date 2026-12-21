@@ -19,6 +19,7 @@ import (
 
 // Request describes one disposable session. Stdout and Stderr receive at most
 // 1 MiB each of raw protocol frames and agent diagnostics, respectively.
+// Stderr reserves space for a permission refusal diagnostic.
 // Instructions and Schema are trusted; Content is the user-turn context.
 type Request struct {
 	Command                                                          []string
@@ -35,11 +36,13 @@ type Result struct {
 }
 
 const limit = 1 << 20
+const permissionDiagnostic = "\nACP permission request cancelled; configure permissions in the agent\n"
 
 type bounded struct {
 	mu       sync.Mutex
 	w        io.Writer
 	n        int
+	max      int
 	exceeded bool
 	err      error
 }
@@ -48,7 +51,7 @@ func (b *bounded) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := len(p)
-	remaining := limit - b.n
+	remaining := b.max - b.n
 	if n > remaining {
 		b.exceeded = true
 		p = p[:remaining]
@@ -115,8 +118,9 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	if e = cmd.Start(); e != nil {
 		return res, e
 	}
-	outlog := &bounded{w: req.Stdout}
-	errlog := &bounded{w: req.Stderr}
+	outlog := &bounded{w: req.Stdout, max: limit}
+	errlog := &bounded{w: req.Stderr, max: limit - len(permissionDiagnostic)}
+	permissionDenied := false
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() { defer wg.Done(); _, _ = io.Copy(errlog, stderr) }()
@@ -149,6 +153,15 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 		_ = cmd.Wait()
 		<-readerDone
 		wg.Wait()
+		if permissionDenied && req.Stderr != nil {
+			n, e := io.WriteString(req.Stderr, permissionDiagnostic)
+			if e == nil && n != len(permissionDiagnostic) {
+				e = io.ErrShortWrite
+			}
+			if e != nil && errlog.err == nil {
+				errlog.err = e
+			}
+		}
 		if err == nil && (outlog.exceeded || errlog.exceeded) {
 			err = errors.New("ACP diagnostic log exceeds limit")
 		}
@@ -228,11 +241,30 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 				if f.JSONRPC != "2.0" {
 					return nil, errors.New("invalid ACP JSON-RPC version")
 				}
-				if f.Method != "" && len(f.ID) > 0 && string(f.ID) != "null" {
+				if f.Method != "" {
+					if len(f.Result) > 0 || len(f.Error) > 0 {
+						return nil, errors.New("invalid ACP request frame")
+					}
+					if len(f.Params) > 0 && f.Params[0] != '{' && f.Params[0] != '[' {
+						return nil, errors.New("invalid ACP request params")
+					}
+					if len(f.ID) > 0 {
+						var idValue any
+						if json.Unmarshal(f.ID, &idValue) != nil {
+							return nil, errors.New("invalid ACP request id")
+						}
+						switch idValue.(type) {
+						case nil, string, float64:
+						default:
+							return nil, errors.New("invalid ACP request id")
+						}
+					}
+				}
+				if f.Method != "" && len(f.ID) > 0 {
 					var reply any
 					if f.Method == "session/request_permission" {
 						reply = map[string]any{"jsonrpc": "2.0", "id": f.ID, "result": map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}}
-						fmt.Fprintln(errlog, "ACP permission request cancelled; configure permissions in the agent")
+						permissionDenied = true
 					} else {
 						reply = map[string]any{"jsonrpc": "2.0", "id": f.ID, "error": map[string]any{"code": -32601, "message": "client method unavailable"}}
 					}
@@ -256,6 +288,9 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 					if e := json.Unmarshal(f.Params, &p); e != nil {
 						return nil, e
 					}
+					if p.Session == "" || p.Update.Kind == "" {
+						return nil, errors.New("invalid ACP session update")
+					}
 					if p.Session == session {
 						if p.Update.Kind == "config_option_update" {
 							opts = p.Update.Options
@@ -268,6 +303,12 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 						}
 					}
 					continue
+				}
+				if f.Method != "" {
+					continue
+				}
+				if len(f.Result) > 0 && len(f.Error) > 0 {
+					return nil, errors.New("invalid ACP response frame")
 				}
 				var got int
 				if json.Unmarshal(f.ID, &got) != nil || got != current {

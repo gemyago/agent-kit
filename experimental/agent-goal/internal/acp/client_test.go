@@ -66,7 +66,20 @@ func TestFakeAgent(t *testing.T) {
 			if mode == "cancel" {
 				continue
 			}
-			if mode == "permission" {
+			if mode == "notification" {
+				fmt.Println(`{"jsonrpc":"2.0","method":"_extension/event","params":{"x":1}}`)
+				fmt.Println(`{"jsonrpc":"2.0","id":null,"method":"_extension/request","params":{}}`)
+				if !scan.Scan() || !strings.Contains(scan.Text(), `"code":-32601`) || !strings.Contains(scan.Text(), `"id":null`) {
+					os.Exit(6)
+				}
+			}
+			if mode == "malformed-notification" {
+				fmt.Println(`{"jsonrpc":"2.0","method":"_extension/event","params":42}`)
+			}
+			if mode == "permission-overflow" {
+				fmt.Fprint(os.Stderr, strings.Repeat("x", limit))
+			}
+			if mode == "permission" || mode == "permission-overflow" {
 				fmt.Println(`{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{}}`)
 				if !scan.Scan() || !strings.Contains(scan.Text(), `"cancelled"`) {
 					os.Exit(5)
@@ -110,7 +123,7 @@ func TestRun(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, model, effort string
 		wantErr, wantSent         bool
-	}{{"fallback", "fallback", "", "", false, true}, {"append and refreshed options", "append", "luna", "high", false, true}, {"unsupported", "fallback", "missing", "", true, false}, {"permission", "permission", "", "", false, true}, {"invalid", "bad", "", "", true, true}, {"cancel", "cancel", "", "", true, true}} {
+	}{{"fallback", "fallback", "", "", false, true}, {"append and refreshed options", "append", "luna", "high", false, true}, {"unsupported", "fallback", "missing", "", true, false}, {"permission", "permission", "", "", false, true}, {"permission overflow", "permission-overflow", "", "", true, true}, {"unknown notification and request", "notification", "", "", false, true}, {"malformed notification", "malformed-notification", "", "", true, true}, {"invalid", "bad", "", "", true, true}, {"cancel", "cancel", "", "", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, stderr bytes.Buffer
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -132,7 +145,10 @@ func TestRun(t *testing.T) {
 			if tc.mode == "cancel" && !strings.Contains(stderr.String(), "cancel received") {
 				t.Fatalf("missing cancellation: %s", stderr.String())
 			}
-			if tc.mode == "permission" && !strings.Contains(stderr.String(), "permission request cancelled") {
+			if tc.mode == "permission-overflow" && stderr.Len() > limit {
+				t.Fatalf("stderr exceeds limit: %d", stderr.Len())
+			}
+			if (tc.mode == "permission" || tc.mode == "permission-overflow") && !strings.Contains(stderr.String(), "permission request cancelled") {
 				t.Fatalf("missing permission diagnostic: %s", stderr.String())
 			}
 		})
