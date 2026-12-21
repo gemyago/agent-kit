@@ -1,8 +1,10 @@
 package agentgoal
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -180,5 +182,48 @@ func TestRoundLimitResume(t *testing.T) {
 	}
 	if s.Status != "complete" || len(s.Journal) != 5 {
 		t.Fatalf("resume: %+v", s)
+	}
+}
+
+func TestBuiltInCodexInvocation(t *testing.T) {
+	base, err := filepath.Abs("../../../../tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.MkdirTemp(base, "codex-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	script := filepath.Join(root, "codex")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > args\ncat > prompt\nprintf '{\"outcome\":\"verified\",\"summary\":\"ok\",\"evidence\":\"checked\"}'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"planner", "worker", "guard"} {
+		c := roleConfig{Adapter: "codex", Model: "gpt-6-luna", ReasoningEffort: "high", Command: []string{script}}
+		out, _, _, err := invoke(root, c, []byte(`{"role":"`+role+`","instructions":"test"}`))
+		if err != nil || !json.Valid(out) {
+			t.Fatalf("%s: %s %v", role, out, err)
+		}
+		args, err := os.ReadFile(filepath.Join(root, "args"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sandbox := "read-only"
+		if role == "worker" {
+			sandbox = "workspace-write"
+		}
+		for _, want := range []string{"gpt-6-luna", "model_reasoning_effort=high", sandbox} {
+			if !strings.Contains(string(args), want) {
+				t.Fatalf("missing %s: %s", want, args)
+			}
+		}
+		prompt, err := os.ReadFile(filepath.Join(root, "prompt"))
+		if err != nil || !strings.Contains(string(prompt), `"instructions":"test"`) {
+			t.Fatalf("prompt: %s %v", prompt, err)
+		}
 	}
 }

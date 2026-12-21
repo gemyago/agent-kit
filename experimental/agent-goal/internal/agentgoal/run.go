@@ -2,6 +2,7 @@ package agentgoal
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -111,10 +112,21 @@ func initStore(root string) (string, error) {
 	return p, nil
 }
 
-var roleInstructions = map[string]string{
-	"planner": "Inspect the goal, workspace, journal and findings. Return a JSON object with outcome and a nonblank string summary. For work include assignment as a nonblank string or a nonempty object or array of nonblank strings describing the bounded task, scope and acceptance criteria. For complete include evidence in the same shape for each goal criterion. For blocked include reason. Do not edit the workspace.",
-	"worker":  "Perform the assignment within scope. Return a JSON object with outcome reported and a nonblank string summary describing changes, checks and unfinished work; this result is the report. List only existing regular files within the workspace in artifacts; do not list directories.",
-	"guard":   "Independently inspect the workspace and claims. In assignment mode check the worker report; in final mode check each goal criterion. Return JSON with outcome verified, needs_work or blocked, a nonblank string summary and, unless blocked, evidence of observations or findings as a nonblank string or a nonempty object or array of nonblank strings; include reason when blocked and evidence paths in artifacts. Artifact paths must be regular files within the workspace, not directories; missing paths may be listed only for needs_work. Do not edit the workspace.",
+//go:embed prompts/*.md
+var prompts embed.FS
+
+var roleInstructions = loadPrompts()
+
+func loadPrompts() map[string]string {
+	result := make(map[string]string)
+	for _, role := range []string{"planner", "worker", "guard"} {
+		b, err := prompts.ReadFile("prompts/" + role + ".md")
+		if err != nil {
+			panic(err)
+		}
+		result[role] = strings.TrimSpace(string(b))
+	}
+	return result
 }
 
 var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
@@ -289,8 +301,27 @@ func Run(args []string) error {
 		return e
 	}
 	for _, c := range []*roleConfig{&cfg.Planner, &cfg.Worker, &cfg.Guard} {
-		if len(c.Command) == 0 || c.Timeout < 0 {
+		if c.Timeout < 0 {
 			return errors.New("invalid role configuration")
+		}
+		if c.Adapter != "" {
+			if c.Adapter != "codex" || len(c.Command) != 0 || strings.TrimSpace(c.Model) == "" {
+				return errors.New("invalid adapter configuration: expected codex with model and no command")
+			}
+			switch c.ReasoningEffort {
+			case "", "none", "minimal", "low", "medium", "high", "xhigh":
+			default:
+				return fmt.Errorf("unsupported reasoning effort %q", c.ReasoningEffort)
+			}
+			path, err := exec.LookPath("codex")
+			if err != nil {
+				return fmt.Errorf("codex executable: %w", err)
+			}
+			c.Command = []string{path}
+			continue
+		}
+		if len(c.Command) == 0 || c.Model != "" || c.ReasoningEffort != "" {
+			return errors.New("invalid command configuration")
 		}
 		if strings.Contains(c.Command[0], "/") && !filepath.IsAbs(c.Command[0]) {
 			c.Command[0] = filepath.Join(root, c.Command[0])
@@ -463,7 +494,26 @@ func invoke(root string, c roleConfig, input []byte) ([]byte, []byte, bool, erro
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(c.Timeout)*time.Second)
 	}
 	defer cancel()
-	cmd := exec.Command(c.Command[0], c.Command[1:]...)
+	args := c.Command[1:]
+	if c.Adapter == "codex" {
+		var req struct {
+			Role string `json:"role"`
+		}
+		if err := json.Unmarshal(input, &req); err != nil {
+			return nil, nil, false, err
+		}
+		sandbox := "read-only"
+		if req.Role == "worker" {
+			sandbox = "workspace-write"
+		}
+		args = []string{"exec", "--ephemeral", "--color", "never", "--model", c.Model, "--sandbox", sandbox, "--cd", root}
+		if c.ReasoningEffort != "" {
+			args = append(args, "--config", "model_reasoning_effort="+c.ReasoningEffort)
+		}
+		args = append(args, "-")
+		input = append([]byte("Execute the role described in this request. Return only a JSON object without Markdown fences. Follow the instructions in the request.\n\n"), input...)
+	}
+	cmd := exec.Command(c.Command[0], args...)
 	cmd.Dir = root
 	cmd.Stdin = strings.NewReader(string(input))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
