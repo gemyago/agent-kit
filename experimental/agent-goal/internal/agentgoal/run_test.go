@@ -1,4 +1,4 @@
-package main
+package agentgoal
 
 import (
 	"os"
@@ -7,7 +7,7 @@ import (
 )
 
 func TestCompleteThroughGuard(t *testing.T) {
-	root, err := filepath.Abs("../../tmp")
+	root, err := filepath.Abs("../../../../tmp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,10 +27,10 @@ func TestCompleteThroughGuard(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(dir, "agent-goal.json"), []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
+	if err = Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
 		t.Fatal(err)
 	}
-	if err = run([]string{"run", "test", "--workspace", dir}); err != nil {
+	if err = Run([]string{"run", "test", "--workspace", dir}); err != nil {
 		t.Fatal(err)
 	}
 	s, err := load(filepath.Join(dir, ".agent-goal", "test", "state.json"))
@@ -46,7 +46,7 @@ func TestCompleteThroughGuard(t *testing.T) {
 }
 
 func TestWorkerFailureRequiresReconciliationAcrossGoals(t *testing.T) {
-	root, _ := filepath.Abs("../../tmp")
+	root, _ := filepath.Abs("../../../../tmp")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -62,27 +62,27 @@ func TestWorkerFailureRequiresReconciliationAcrossGoals(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"first", "second"} {
-		if err := run([]string{"register", id, goal, "--workspace", dir}); err != nil {
+		if err := Run([]string{"register", id, goal, "--workspace", dir}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := run([]string{"run", "first", "--workspace", dir}); err == nil {
+	if err := Run([]string{"run", "first", "--workspace", dir}); err == nil {
 		t.Fatal("expected worker failure")
 	}
 	s, err := load(filepath.Join(dir, ".agent-goal", "first", "state.json"))
 	if err != nil || !s.Reconcile {
 		t.Fatalf("missing reconciliation: %+v %v", s, err)
 	}
-	if err := run([]string{"run", "second", "--workspace", dir}); err == nil {
+	if err := Run([]string{"run", "second", "--workspace", dir}); err == nil {
 		t.Fatal("other goal should be blocked")
 	}
-	if err := run([]string{"run", "first", "--workspace", dir}); err == nil {
+	if err := Run([]string{"run", "first", "--workspace", dir}); err == nil {
 		t.Fatal("reconciliation required")
 	}
 }
 
 func TestArtifactValidation(t *testing.T) {
-	root, _ := filepath.Abs("../../tmp")
+	root, _ := filepath.Abs("../../../../tmp")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestArtifactValidation(t *testing.T) {
 func TestStructuredRoleResults(t *testing.T) {
 	for _, raw := range []string{`{}`, `[]`, `" "`, `{"criterion":[]}`, `[null]`, `42`, `{"x":" "}`} {
 		for _, role := range []string{"planner", "guard"} {
-			r := Result{Outcome: "complete", Summary: "ready", Evidence: []byte(raw)}
+			r := roleResult{Outcome: "complete", Summary: "ready", Evidence: []byte(raw)}
 			if role == "guard" {
 				r.Outcome = "verified"
 			}
@@ -125,7 +125,7 @@ func TestStructuredRoleResults(t *testing.T) {
 				t.Errorf("%s accepted evidence %s", role, raw)
 			}
 		}
-		if validate(".", "planner", Result{Outcome: "work", Summary: "task", Assignment: []byte(raw)}) == nil {
+		if validate(".", "planner", roleResult{Outcome: "work", Summary: "task", Assignment: []byte(raw)}) == nil {
 			t.Errorf("accepted assignment %s", raw)
 		}
 	}
@@ -134,13 +134,13 @@ func TestStructuredRoleResults(t *testing.T) {
 			t.Errorf("rejected %s", raw)
 		}
 	}
-	if validate(".", "worker", Result{Outcome: "reported", Summary: " "}) == nil {
+	if validate(".", "worker", roleResult{Outcome: "reported", Summary: " "}) == nil {
 		t.Fatal("accepted blank report")
 	}
 }
 
 func TestRoundLimitResume(t *testing.T) {
-	root, _ := filepath.Abs("../../tmp")
+	root, _ := filepath.Abs("../../../../tmp")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -157,11 +157,11 @@ func TestRoundLimitResume(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
+	if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
 		t.Fatal(err)
 	}
 	statePath := filepath.Join(dir, ".agent-goal", "test", "state.json")
-	if err := run([]string{"run", "test", "--workspace", dir, "--rounds", "1"}); err != nil {
+	if err := Run([]string{"run", "test", "--workspace", dir, "--rounds", "1"}); err != nil {
 		t.Fatal(err)
 	}
 	s, err := load(statePath)
@@ -171,7 +171,7 @@ func TestRoundLimitResume(t *testing.T) {
 	if s.Status != "paused" || s.Phase != "planner" || len(s.Journal) != 3 {
 		t.Fatalf("first run: %+v", s)
 	}
-	if err := run([]string{"run", "test", "--workspace", dir, "--rounds", "1"}); err != nil {
+	if err := Run([]string{"run", "test", "--workspace", dir, "--rounds", "1"}); err != nil {
 		t.Fatal(err)
 	}
 	s, err = load(statePath)
