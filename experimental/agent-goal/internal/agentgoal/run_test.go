@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCompleteThroughGuard(t *testing.T) {
@@ -369,7 +370,7 @@ for line in sys.stdin:
 			if err != nil || !strings.Contains(string(raw), "jsonrpc") {
 				t.Fatalf("raw: %s %v", raw, err)
 			}
-			if len(j.References) < 2 {
+			if len(j.References) < 3 || !strings.HasSuffix(j.References[len(j.References)-1], "diagnostics.log") {
 				t.Fatalf("references: %+v", j)
 			}
 			if tc.name == "success" {
@@ -380,4 +381,32 @@ for line in sys.stdin:
 			}
 		})
 	}
+}
+
+func TestACPStreamsLogsBeforeExit(t *testing.T) {
+	root, _ := filepath.Abs("../../../../tmp")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(root, "acp-stream-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	prefix := filepath.Join(dir, "attempt-")
+	c := roleConfig{Adapter: "acp", Command: []string{"python3", "-c", `import sys,time; print('raw-stderr',file=sys.stderr,flush=True); print('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}',flush=True); time.sleep(5)`}, Timeout: 1}
+	done := make(chan struct{})
+	go func() { defer close(done); invokeAttempt(dir, c, []byte(`{"role":"worker"}`), prefix, nil) }()
+	deadline := time.Now().Add(800 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		out, _ := os.ReadFile(prefix + "stdout.log")
+		stderr, _ := os.ReadFile(prefix + "stderr.log")
+		if strings.Contains(string(out), "protocolVersion") && string(stderr) == "raw-stderr\n" {
+			<-done
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	<-done
+	t.Fatal("raw logs were not visible while the agent was running")
 }

@@ -43,7 +43,7 @@ Use `INITIAL_AGENT_MODE=read-only` for read-only roles. The launcher can use exi
 
 Model and effort are optional. The adapter selects advertised options after creating the session and stops before prompting if a requested value is unavailable. The Codex ACP 2.16.1 local probe accepted `gpt-6-luna` and `high` in read-only mode. Availability depends on the account and launcher version.
 
-For failures, inspect the per-attempt stdout and stderr logs linked from the journal. ACP stdout contains protocol frames and may contain sensitive workspace content. The validated role result is saved separately. Check the error for unavailable options, permission requests, authentication failures or an interrupted turn before resuming.
+For failures, inspect the per-attempt stdout and stderr logs linked from the journal. ACP stdout contains protocol frames and may contain sensitive workspace content. ACP stderr contains the agent's raw stderr; client diagnostics are saved in a separate diagnostics log. The validated role result is saved separately. Check the error for unavailable options, permission requests, authentication failures or an interrupted turn before resuming.
 
 See the [design plan](docs/plan.md) for the role protocol. With Codex installed and authenticated, use a disposable checkout for the [trial goal](docs/trial-goal.md). From the repository root, for example:
 

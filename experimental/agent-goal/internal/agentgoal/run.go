@@ -386,15 +386,17 @@ func Run(args []string) error {
 		if e = os.WriteFile(flight.Prefix+"request.json", rb, 0600); e != nil {
 			return e
 		}
-		out, raw, stderr, startedCmd, callErr := invokeAttempt(root, c, rb, func() error {
+		out, raw, stderr, startedCmd, callErr := invokeAttempt(root, c, rb, flight.Prefix, func() error {
 			flight.PrePrompt = false
 			return save(statePath, s)
 		})
-		if e = os.WriteFile(flight.Prefix+"stdout.log", raw, 0600); e != nil {
-			return e
-		}
-		if e = os.WriteFile(flight.Prefix+"stderr.log", stderr, 0600); e != nil {
-			return e
+		if c.Adapter != "acp" {
+			if e = os.WriteFile(flight.Prefix+"stdout.log", raw, 0600); e != nil {
+				return e
+			}
+			if e = os.WriteFile(flight.Prefix+"stderr.log", stderr, 0600); e != nil {
+				return e
+			}
 		}
 		if callErr != nil && c.Adapter == "codex" {
 			effort := c.ReasoningEffort
@@ -418,7 +420,11 @@ func Run(args []string) error {
 				s.Reconcile = true
 				s.Reason = "worker requires reconciliation: " + s.Reason
 			}
-			s.Journal = append(s.Journal, entryFlight(flight, "failed", s.Reason, []string{flight.Prefix + "stdout.log", flight.Prefix + "stderr.log"}))
+			refs := []string{flight.Prefix + "stdout.log", flight.Prefix + "stderr.log"}
+			if c.Adapter == "acp" {
+				refs = append(refs, flight.Prefix+"diagnostics.log")
+			}
+			s.Journal = append(s.Journal, entryFlight(flight, "failed", s.Reason, refs))
 			if e = save(statePath, s); e != nil {
 				return e
 			}
@@ -428,6 +434,9 @@ func Run(args []string) error {
 			return e
 		}
 		refs := []string{flight.Prefix + "result.json", flight.Prefix + "stdout.log", flight.Prefix + "stderr.log"}
+		if c.Adapter == "acp" {
+			refs = append(refs, flight.Prefix+"diagnostics.log")
+		}
 		for i, artifact := range result.Artifacts {
 			data, missing, err := readArtifact(root, artifact, role == "guard" && result.Outcome == "needs_work")
 			if err != nil {
@@ -523,11 +532,11 @@ func outputSchema(role string) ([]byte, error) {
 }
 
 func invoke(root string, c roleConfig, input []byte) ([]byte, []byte, bool, error) {
-	out, _, stderr, sent, err := invokeAttempt(root, c, input, nil)
+	out, _, stderr, sent, err := invokeAttempt(root, c, input, "", nil)
 	return out, stderr, sent, err
 }
 
-func invokeAttempt(root string, c roleConfig, input []byte, beforePrompt func() error) ([]byte, []byte, []byte, bool, error) {
+func invokeAttempt(root string, c roleConfig, input []byte, prefix string, beforePrompt func() error) ([]byte, []byte, []byte, bool, error) {
 	if c.Adapter == "acp" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -547,7 +556,27 @@ func invokeAttempt(root string, c roleConfig, input []byte, beforePrompt func() 
 			return nil, nil, nil, false, err
 		}
 		var raw, stderr bytes.Buffer
-		result, err := acp.Run(ctx, acp.Request{Command: c.Command, Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Stdout: &raw, Stderr: &stderr, BeforePrompt: beforePrompt})
+		var stdoutWriter, stderrWriter, diagWriter io.Writer = &raw, &stderr, io.Discard
+		if prefix != "" {
+			files := make([]*os.File, 0, 3)
+			for _, suffix := range []string{"stdout.log", "stderr.log", "diagnostics.log"} {
+				f, e := os.OpenFile(prefix+suffix, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+				if e != nil {
+					for _, opened := range files {
+						_ = opened.Close()
+					}
+					return nil, nil, nil, false, e
+				}
+				files = append(files, f)
+			}
+			defer func() {
+				for _, f := range files {
+					_ = f.Close()
+				}
+			}()
+			stdoutWriter, stderrWriter, diagWriter = files[0], files[1], files[2]
+		}
+		result, err := acp.Run(ctx, acp.Request{Command: c.Command, Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Stdout: stdoutWriter, Stderr: stderrWriter, Diagnostics: diagWriter, BeforePrompt: beforePrompt})
 		return result.JSON, raw.Bytes(), stderr.Bytes(), result.PromptSent, err
 	}
 	out, stderr, started, err := invokeCommand(root, c, input)

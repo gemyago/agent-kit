@@ -77,7 +77,7 @@ func TestFakeAgent(t *testing.T) {
 				fmt.Println(`{"jsonrpc":"2.0","method":"_extension/event","params":42}`)
 			}
 			if mode == "permission-overflow" {
-				fmt.Fprint(os.Stderr, strings.Repeat("x", limit))
+				fmt.Fprint(os.Stderr, strings.Repeat("x", limit+1))
 			}
 			if mode == "permission" || mode == "permission-overflow" {
 				fmt.Println(`{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{}}`)
@@ -125,14 +125,14 @@ func TestRun(t *testing.T) {
 		wantErr, wantSent         bool
 	}{{"fallback", "fallback", "", "", false, true}, {"append and refreshed options", "append", "luna", "high", false, true}, {"unsupported", "fallback", "missing", "", true, false}, {"permission", "permission", "", "", false, true}, {"permission overflow", "permission-overflow", "", "", true, true}, {"unknown notification and request", "notification", "", "", false, true}, {"malformed notification", "malformed-notification", "", "", true, true}, {"invalid", "bad", "", "", true, true}, {"cancel", "cancel", "", "", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			var out, stderr bytes.Buffer
+			var out, stderr, diagnostics bytes.Buffer
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			if tc.mode == "cancel" {
 				cancel()
 				ctx, cancel = context.WithTimeout(context.Background(), 200*time.Millisecond)
 			}
 			defer cancel()
-			r, e := Run(ctx, Request{Command: []string{"env", "ACP_FAKE=yes", "ACP_MODE=" + tc.mode, exe, "-test.run=^TestFakeAgent$"}, Workspace: dir, Instructions: "trusted instruction", Schema: "{}", Content: "goal", Model: tc.model, ReasoningEffort: tc.effort, Stdout: &out, Stderr: &stderr})
+			r, e := Run(ctx, Request{Command: []string{"env", "ACP_FAKE=yes", "ACP_MODE=" + tc.mode, exe, "-test.run=^TestFakeAgent$"}, Workspace: dir, Instructions: "trusted instruction", Schema: "{}", Content: "goal", Model: tc.model, ReasoningEffort: tc.effort, Stdout: &out, Stderr: &stderr, Diagnostics: &diagnostics})
 			if (e != nil) != tc.wantErr || r.PromptSent != tc.wantSent {
 				t.Fatalf("result %+v error %v stderr %s", r, e, stderr.String())
 			}
@@ -145,11 +145,14 @@ func TestRun(t *testing.T) {
 			if tc.mode == "cancel" && !strings.Contains(stderr.String(), "cancel received") {
 				t.Fatalf("missing cancellation: %s", stderr.String())
 			}
-			if tc.mode == "permission-overflow" && stderr.Len() > limit {
+			if tc.mode == "permission-overflow" && (stderr.Len() != limit || stderr.String() != strings.Repeat("x", limit)) {
 				t.Fatalf("stderr exceeds limit: %d", stderr.Len())
 			}
-			if (tc.mode == "permission" || tc.mode == "permission-overflow") && !strings.Contains(stderr.String(), "permission request cancelled") {
-				t.Fatalf("missing permission diagnostic: %s", stderr.String())
+			if tc.mode == "permission" && stderr.Len() != 0 {
+				t.Fatalf("stderr contains client diagnostics: %q", stderr.String())
+			}
+			if (tc.mode == "permission" || tc.mode == "permission-overflow") && !strings.Contains(diagnostics.String(), "permission request cancelled") {
+				t.Fatalf("missing permission diagnostic: %s", diagnostics.String())
 			}
 		})
 	}

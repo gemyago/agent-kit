@@ -18,13 +18,13 @@ import (
 )
 
 // Request describes one disposable session. Stdout and Stderr receive at most
-// 1 MiB each of raw protocol frames and agent diagnostics, respectively.
-// Stderr reserves space for a permission refusal diagnostic.
+// 1 MiB each of raw protocol frames and agent stderr, respectively.
+// Diagnostics receives separately bounded client-generated messages.
 // Instructions and Schema are trusted; Content is the user-turn context.
 type Request struct {
 	Command                                                          []string
 	Workspace, Instructions, Schema, Content, Model, ReasoningEffort string
-	Stdout, Stderr                                                   io.Writer
+	Stdout, Stderr, Diagnostics                                      io.Writer
 	BeforePrompt                                                     func() error
 }
 
@@ -57,7 +57,11 @@ func (b *bounded) Write(p []byte) (int, error) {
 		p = p[:remaining]
 	}
 	if len(p) > 0 && b.w != nil && b.err == nil {
-		_, b.err = b.w.Write(p)
+		var written int
+		written, b.err = b.w.Write(p)
+		if b.err == nil && written != len(p) {
+			b.err = io.ErrShortWrite
+		}
 	}
 	b.n += len(p)
 	return n, nil
@@ -119,8 +123,8 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 		return res, e
 	}
 	outlog := &bounded{w: req.Stdout, max: limit}
-	errlog := &bounded{w: req.Stderr, max: limit - len(permissionDiagnostic)}
-	permissionDenied := false
+	errlog := &bounded{w: req.Stderr, max: limit}
+	diaglog := &bounded{w: req.Diagnostics, max: limit}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() { defer wg.Done(); _, _ = io.Copy(errlog, stderr) }()
@@ -153,20 +157,11 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 		_ = cmd.Wait()
 		<-readerDone
 		wg.Wait()
-		if permissionDenied && req.Stderr != nil {
-			n, e := io.WriteString(req.Stderr, permissionDiagnostic)
-			if e == nil && n != len(permissionDiagnostic) {
-				e = io.ErrShortWrite
-			}
-			if e != nil && errlog.err == nil {
-				errlog.err = e
-			}
-		}
-		if err == nil && (outlog.exceeded || errlog.exceeded) {
+		if err == nil && (outlog.exceeded || errlog.exceeded || diaglog.exceeded) {
 			err = errors.New("ACP diagnostic log exceeds limit")
 		}
-		if err == nil && (outlog.err != nil || errlog.err != nil) {
-			err = fmt.Errorf("ACP log write failed: stdout %v, stderr %v", outlog.err, errlog.err)
+		if err == nil && (outlog.err != nil || errlog.err != nil || diaglog.err != nil) {
+			err = fmt.Errorf("ACP log write failed: stdout %v, stderr %v, diagnostics %v", outlog.err, errlog.err, diaglog.err)
 		}
 	}()
 	rawSend := func(v any) error {
@@ -264,7 +259,7 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 					var reply any
 					if f.Method == "session/request_permission" {
 						reply = map[string]any{"jsonrpc": "2.0", "id": f.ID, "result": map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}}
-						permissionDenied = true
+						_, _ = io.WriteString(diaglog, permissionDiagnostic)
 					} else {
 						reply = map[string]any{"jsonrpc": "2.0", "id": f.ID, "error": map[string]any{"code": -32601, "message": "client method unavailable"}}
 					}
