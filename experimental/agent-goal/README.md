@@ -7,17 +7,17 @@ mkdir -p tmp
 go -C experimental/agent-goal build -o ../../tmp/agent-goal .
 ```
 
-Create `agent-goal.json` in the workspace where the goal will run. This example uses the source checkout's Codex adapter with `gpt-6-luna` for each role.
+Create `agent-goal.json` in the workspace. The built-in adapter uses an installed, authenticated `codex` on PATH. The binary contains its role prompts and can be copied without the checkout or Python.
 
 ```json
 {
-  "planner": {"command": ["python3", "./experimental/agent-goal/adapters/codex.py", "--model", "gpt-6-luna", "planner"], "timeout_seconds": 900},
-  "worker": {"command": ["python3", "./experimental/agent-goal/adapters/codex.py", "--model", "gpt-6-luna", "worker"], "timeout_seconds": 900},
-  "guard": {"command": ["python3", "./experimental/agent-goal/adapters/codex.py", "--model", "gpt-6-luna", "guard"], "timeout_seconds": 900}
+  "planner": {"adapter": "codex", "model": "gpt-6-luna", "reasoning_effort": "high", "timeout_seconds": 900},
+  "worker": {"adapter": "codex", "model": "gpt-6-luna", "reasoning_effort": "medium", "timeout_seconds": 900},
+  "guard": {"adapter": "codex", "model": "gpt-6-luna", "timeout_seconds": 900}
 }
 ```
 
-The Go binary launches role commands as separate processes in the goal workspace. To use the Codex adapter with a standalone binary, ship `adapters/codex.py` alongside the binary and put the script's absolute path in `agent-goal.json`. Python 3 and an authenticated `codex` executable must be on `PATH`.
+Reasoning effort is optional; when omitted Codex uses its default. Supported values are `none`, `minimal`, `low`, `medium`, `high`, and `xhigh`; model availability may vary. Each role may instead use `"command": ["executable", "arguments"]` for an external adapter using the existing stdin/stdout JSON protocol. For example, the legacy Python adapter remains available at `adapters/codex.py`. Do not combine `command` with `adapter`, `model`, or `reasoning_effort` for the same role.
 
 See the [design plan](docs/plan.md) for the role protocol. With Codex installed and authenticated, use a disposable checkout for the [trial goal](docs/trial-goal.md). From the repository root, for example:
 
