@@ -272,12 +272,9 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 					var p struct {
 						Session string `json:"sessionId"`
 						Update  struct {
-							Kind    string `json:"sessionUpdate"`
-							Content struct {
-								Type string `json:"type"`
-								Text string `json:"text"`
-							} `json:"content"`
-							Options []option `json:"configOptions"`
+							Kind    string          `json:"sessionUpdate"`
+							Content json.RawMessage `json:"content"`
+							Options json.RawMessage `json:"configOptions"`
 						} `json:"update"`
 					}
 					if e := json.Unmarshal(f.Params, &p); e != nil {
@@ -288,13 +285,25 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 					}
 					if p.Session == session {
 						if p.Update.Kind == "config_option_update" {
-							opts = p.Update.Options
+							if e := json.Unmarshal(p.Update.Options, &opts); e != nil {
+								return nil, fmt.Errorf("invalid ACP config options: %w", e)
+							}
 						}
-						if prompt && p.Update.Kind == "agent_message_chunk" && p.Update.Content.Type == "text" {
-							if text.Len()+len(p.Update.Content.Text) > limit {
+						if prompt && p.Update.Kind == "agent_message_chunk" {
+							var content struct {
+								Type string `json:"type"`
+								Text string `json:"text"`
+							}
+							if e := json.Unmarshal(p.Update.Content, &content); e != nil {
+								return nil, fmt.Errorf("invalid ACP agent message: %w", e)
+							}
+							if content.Type != "text" {
+								continue
+							}
+							if text.Len()+len(content.Text) > limit {
 								return nil, errors.New("ACP result exceeds limit")
 							}
-							text.WriteString(p.Update.Content.Text)
+							text.WriteString(content.Text)
 						}
 					}
 					continue
@@ -422,10 +431,61 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	if stop.Reason != "end_turn" {
 		return res, fmt.Errorf("ACP turn stopped: %s", stop.Reason)
 	}
-	data := bytes.TrimSpace([]byte(text.String()))
-	if !json.Valid(data) || len(data) == 0 || data[0] != '{' {
-		return res, errors.New("ACP response is not exactly one JSON object")
+	data, e := extractResult([]byte(text.String()))
+	if e != nil {
+		return res, e
 	}
-	res.JSON = append([]byte(nil), data...)
+	res.JSON = data
 	return res, nil
+}
+
+// extractResult permits prose before one final object but fails closed on
+// malformed, multiple, or trailing content. A single JSON fence is supported.
+func extractResult(input []byte) ([]byte, error) {
+	data := bytes.TrimSpace(input)
+	fail := func() ([]byte, error) {
+		return nil, errors.New("ACP response does not contain one unambiguous final JSON object")
+	}
+	if bytes.HasSuffix(data, []byte("```")) {
+		data = bytes.TrimSpace(data[:len(data)-3])
+		i := bytes.LastIndex(data, []byte("```"))
+		if i < 0 {
+			return fail()
+		}
+		marker := bytes.TrimSpace(data[i+3:])
+		if !bytes.HasPrefix(marker, []byte("{")) {
+			newline := bytes.IndexByte(marker, '\n')
+			if newline < 0 || !bytes.Equal(bytes.TrimSpace(marker[:newline]), []byte("json")) {
+				return fail()
+			}
+			data = append(append([]byte(nil), data[:i]...), marker[newline+1:]...)
+		} else {
+			data = append(append([]byte(nil), data[:i]...), marker...)
+		}
+	}
+	var result []byte
+	for pos := 0; pos < len(data); {
+		i := bytes.IndexByte(data[pos:], '{')
+		if i < 0 {
+			break
+		}
+		i += pos
+		dec := json.NewDecoder(bytes.NewReader(data[i:]))
+		var raw json.RawMessage
+		if dec.Decode(&raw) != nil {
+			return fail()
+		}
+		if len(raw) == 0 || raw[0] != '{' || result != nil {
+			return fail()
+		}
+		result = append([]byte(nil), raw...)
+		pos = i + int(dec.InputOffset())
+		if len(bytes.TrimSpace(data[pos:])) != 0 {
+			return fail()
+		}
+	}
+	if result == nil {
+		return fail()
+	}
+	return result, nil
 }

@@ -85,6 +85,12 @@ func TestFakeAgent(t *testing.T) {
 					os.Exit(5)
 				}
 			}
+			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"exec-1","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"exec-1"}]}}}`)
+			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":[{"type":"text","text":"ignored"}]}}}`)
+			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":[{"type":"text","text":"ignored"}]}}}`)
+			if mode == "prose" {
+				notify("s", "agent_message_chunk", "I reviewed the request.\n\n")
+			}
 			notify("other", "agent_message_chunk", "wrong")
 			notify("s", "agent_thought_chunk", "wrong")
 			if mode == "bad" {
@@ -123,7 +129,7 @@ func TestRun(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, model, effort string
 		wantErr, wantSent         bool
-	}{{"fallback", "fallback", "", "", false, true}, {"append and refreshed options", "append", "luna", "high", false, true}, {"unsupported", "fallback", "missing", "", true, false}, {"permission", "permission", "", "", false, true}, {"permission overflow", "permission-overflow", "", "", true, true}, {"unknown notification and request", "notification", "", "", false, true}, {"malformed notification", "malformed-notification", "", "", true, true}, {"invalid", "bad", "", "", true, true}, {"cancel", "cancel", "", "", true, true}} {
+	}{{"fallback", "fallback", "", "", false, true}, {"prose", "prose", "", "", false, true}, {"append and refreshed options", "append", "luna", "high", false, true}, {"unsupported", "fallback", "missing", "", true, false}, {"permission", "permission", "", "", false, true}, {"permission overflow", "permission-overflow", "", "", true, true}, {"unknown notification and request", "notification", "", "", false, true}, {"malformed notification", "malformed-notification", "", "", true, true}, {"invalid", "bad", "", "", true, true}, {"cancel", "cancel", "", "", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, stderr, diagnostics bytes.Buffer
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -142,6 +148,9 @@ func TestRun(t *testing.T) {
 			if !strings.Contains(out.String(), `"jsonrpc"`) {
 				t.Fatalf("missing raw frames: %q", out.String())
 			}
+			if tc.mode == "prose" && (!strings.Contains(out.String(), `"terminalId":"exec-1"`) || stderr.Len() != 0) {
+				t.Fatalf("raw frames or separate stderr lost: stdout %q stderr %q", out.String(), stderr.String())
+			}
 			if tc.mode == "cancel" && !strings.Contains(stderr.String(), "cancel received") {
 				t.Fatalf("missing cancellation: %s", stderr.String())
 			}
@@ -153,6 +162,29 @@ func TestRun(t *testing.T) {
 			}
 			if (tc.mode == "permission" || tc.mode == "permission-overflow") && !strings.Contains(diagnostics.String(), "permission request cancelled") {
 				t.Fatalf("missing permission diagnostic: %s", diagnostics.String())
+			}
+		})
+	}
+}
+
+func TestExtractResult(t *testing.T) {
+	for _, tc := range []struct {
+		input, want string
+		bad         bool
+	}{
+		{`{"a":{"b":1}}`, `{"a":{"b":1}}`, false},
+		{"Review complete.\n{\"a\":1}", `{"a":1}`, false},
+		{"Result:\n```json\n{\"a\":1}\n```", `{"a":1}`, false},
+		{`{"a":1} {"b":2}`, "", true},
+		{`{"a":1} trailing prose`, "", true},
+		{`{"a":`, "", true},
+		{`{"a": {"b":1}`, "", true},
+		{`no result`, "", true},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			got, err := extractResult([]byte(tc.input))
+			if (err != nil) != tc.bad || string(got) != tc.want {
+				t.Fatalf("got %q error %v", got, err)
 			}
 		})
 	}
