@@ -227,3 +227,52 @@ func TestBuiltInCodexInvocation(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexFailureReportsConfigurationAndStderrPath(t *testing.T) {
+	base, err := filepath.Abs("../../../../tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(base, "codex-failure-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	bin := filepath.Join(dir, "codex")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'unsupported reasoning effort for this model' >&2\nexit 2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	goal := filepath.Join(dir, "goal.md")
+	if err := os.WriteFile(goal, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"planner":{"adapter":"codex","model":"test-model","reasoning_effort":"high"},"worker":{"command":["/bin/sh"]},"guard":{"command":["/bin/sh"]}}`
+	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
+		t.Fatal(err)
+	}
+	err = Run([]string{"run", "test", "--workspace", dir})
+	log := filepath.Join(dir, ".agent-goal", "test", "rounds", "0001", "01-planner-stderr.log")
+	if err == nil {
+		t.Fatal("expected failure")
+	}
+	for _, want := range []string{"test-model", "high", "exit status 2", log} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing %q in %v", want, err)
+		}
+	}
+	b, err := os.ReadFile(log)
+	if err != nil || !strings.Contains(string(b), "unsupported reasoning effort") {
+		t.Fatalf("stderr: %s %v", b, err)
+	}
+	s, err := load(filepath.Join(dir, ".agent-goal", "test", "state.json"))
+	if err != nil || s.Status != "paused" || s.Reconcile || len(s.Journal) != 1 {
+		t.Fatalf("state: %+v %v", s, err)
+	}
+}

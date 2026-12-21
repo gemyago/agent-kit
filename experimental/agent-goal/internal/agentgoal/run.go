@@ -390,6 +390,13 @@ func Run(args []string) error {
 		if e = os.WriteFile(flight.Prefix+"stderr.log", stderr, 0600); e != nil {
 			return e
 		}
+		if callErr != nil && c.Adapter == "codex" {
+			effort := c.ReasoningEffort
+			if effort == "" {
+				effort = "default"
+			}
+			callErr = fmt.Errorf("codex model %q reasoning effort %q failed: %w; stderr: %s", c.Model, effort, callErr, flight.Prefix+"stderr.log")
+		}
 		var result roleResult
 		if callErr == nil {
 			callErr = json.Unmarshal(out, &result)
