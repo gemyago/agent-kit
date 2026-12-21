@@ -17,7 +17,7 @@ Create `agent-goal.json` in the workspace. The built-in adapter uses an installe
 }
 ```
 
-Reasoning effort is optional; when omitted Codex uses its default. Supported values are `none`, `minimal`, `low`, `medium`, `high`, and `xhigh`; model availability may vary. Each role may instead use `"command": ["executable", "arguments"]` for an external adapter using the existing stdin/stdout JSON protocol. For example, the legacy Python adapter remains available at `adapters/codex.py`. Do not combine `command` with `adapter`, `model`, or `reasoning_effort` for the same role.
+Reasoning effort is optional; when omitted Codex uses its default. Supported values are `none`, `minimal`, `low`, `medium`, `high`, and `xhigh`; model availability may vary. Each role may instead use `"command": ["executable", "arguments"]` for an external adapter using the existing stdin/stdout JSON protocol. For example, the legacy Python adapter remains available at `adapters/codex.py`. For a plain command, omit `adapter`, `model`, and `reasoning_effort`. ACP roles use the configuration below.
 
 ## ACP launchers
 
