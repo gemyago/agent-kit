@@ -19,6 +19,32 @@ Create `agent-goal.json` in the workspace. The built-in adapter uses an installe
 
 Reasoning effort is optional; when omitted Codex uses its default. Supported values are `none`, `minimal`, `low`, `medium`, `high`, and `xhigh`; model availability may vary. Each role may instead use `"command": ["executable", "arguments"]` for an external adapter using the existing stdin/stdout JSON protocol. For example, the legacy Python adapter remains available at `adapters/codex.py`. Do not combine `command` with `adapter`, `model`, or `reasoning_effort` for the same role.
 
+## ACP launchers
+
+For an ACP v1 agent, set both `adapter` and `command` on each role that uses it. The operator supplies the launcher, authentication and permissions. For example, install the [Codex ACP package](https://github.com/agentclientprotocol/codex-acp#installation) into a workspace-local directory:
+
+```sh
+npm_config_cache="$PWD/tmp/npm-cache" npm install --prefix "$PWD/tmp/acp-tools" --no-save @agentclientprotocol/codex-acp
+```
+
+Use an absolute launcher path in the role configuration. For a worker that needs to edit files, select workspace access explicitly.
+
+```json
+{
+  "adapter": "acp",
+  "command": ["env", "INITIAL_AGENT_MODE=workspace-write", "/absolute/path/to/tmp/acp-tools/node_modules/.bin/codex-acp"],
+  "model": "gpt-6-luna",
+  "reasoning_effort": "high",
+  "timeout_seconds": 900
+}
+```
+
+Use `INITIAL_AGENT_MODE=read-only` for read-only roles. The launcher can use existing Codex authentication. Check the [runtime options](https://github.com/agentclientprotocol/codex-acp#runtime-options) for supported modes and environment variables. Agent Goal does not approve permission requests. A request can prevent the turn from completing.
+
+Model and effort are optional. The adapter selects advertised options after creating the session and stops before prompting if a requested value is unavailable. The Codex ACP 2.16.1 local probe accepted `gpt-6-luna` and `high` in read-only mode. Availability depends on the account and launcher version.
+
+For failures, inspect the per-attempt stdout and stderr logs linked from the journal. ACP stdout contains protocol frames and may contain sensitive workspace content. The validated role result is saved separately. Check the error for unavailable options, permission requests, authentication failures or an interrupted turn before resuming.
+
 See the [design plan](docs/plan.md) for the role protocol. With Codex installed and authenticated, use a disposable checkout for the [trial goal](docs/trial-goal.md). From the repository root, for example:
 
 ```sh
