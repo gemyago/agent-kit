@@ -39,7 +39,7 @@ func TestCompleteThroughGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Journal) > 0 && len(s.Journal[0].References) != 3 {
+	if len(s.Journal) > 0 && len(s.Journal[0].References) != 4 {
 		t.Fatalf("missing copied evidence reference: %+v", s.Journal[0])
 	}
 	if s.Status != "complete" || len(s.Journal) != 2 {
@@ -308,5 +308,76 @@ func TestOutputSchemaMatchesRoleValidation(t *testing.T) {
 	}
 	if _, err := outputSchema("unknown"); err == nil {
 		t.Fatal("expected unknown role error")
+	}
+}
+
+func TestACPWorkerFailuresAndLogs(t *testing.T) {
+	root, _ := filepath.Abs("../../../../tmp")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, model, response string
+		reconcile             bool
+	}{
+		{"pre-prompt", "missing", "", false},
+		{"ambiguous", "", "bad", true},
+		{"success", "", `{"outcome":"reported","summary":"done","assignment":"","evidence":"","reason":"","artifacts":[]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp(root, "acp-runner-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			script := `import json,sys
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); i=m.get('id')
+ if method=='initialize': r={'protocolVersion':1,'agentCapabilities':{}}
+ elif method=='session/new': r={'sessionId':'s','configOptions':[]}
+ elif method=='session/prompt':
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':sys.argv[1]}}}}),flush=True)
+  r={'stopReason':'end_turn'}
+ else: continue
+ print(json.dumps({'jsonrpc':'2.0','id':i,'result':r}),flush=True)
+`
+			path := filepath.Join(dir, "fake.py")
+			if err := os.WriteFile(path, []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			goal := filepath.Join(dir, "goal.md")
+			os.WriteFile(goal, []byte("goal"), 0600)
+			cfg := config{Planner: roleConfig{Command: []string{"/bin/sh", "-c", `echo '{"outcome":"work","summary":"task","assignment":"edit"}'`}}, Worker: roleConfig{Adapter: "acp", Command: []string{"python3", path, tc.response}, Model: tc.model}, Guard: roleConfig{Command: []string{"/bin/sh", "-c", "exit 1"}}}
+			b, _ := json.Marshal(cfg)
+			os.WriteFile(filepath.Join(dir, "agent-goal.json"), b, 0600)
+			if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
+				t.Fatal(err)
+			}
+			_ = Run([]string{"run", "test", "--workspace", dir})
+			s, err := load(filepath.Join(dir, ".agent-goal", "test", "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Reconcile != tc.reconcile {
+				t.Fatalf("reconcile=%v state=%+v", s.Reconcile, s)
+			}
+			if len(s.Journal) < 2 {
+				t.Fatalf("journal: %+v", s.Journal)
+			}
+			j := s.Journal[1]
+			raw, err := os.ReadFile(filepath.Join(dir, ".agent-goal", "test", "rounds", "0001", "02-worker-stdout.log"))
+			if err != nil || !strings.Contains(string(raw), "jsonrpc") {
+				t.Fatalf("raw: %s %v", raw, err)
+			}
+			if len(j.References) < 2 {
+				t.Fatalf("references: %+v", j)
+			}
+			if tc.name == "success" {
+				result, err := os.ReadFile(filepath.Join(dir, ".agent-goal", "test", "rounds", "0001", "02-worker-result.json"))
+				if err != nil || string(result) != tc.response {
+					t.Fatalf("result: %s %v", result, err)
+				}
+			}
+		})
 	}
 }

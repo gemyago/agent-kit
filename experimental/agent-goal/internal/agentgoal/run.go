@@ -1,12 +1,15 @@
 package agentgoal
 
 import (
+	"bytes"
 	"context"
+
 	"embed"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/gemyago/agent-kit/experimental/agent-goal/internal/acp"
 	"io"
 	"os"
 	"os/exec"
@@ -255,7 +258,7 @@ func Run(args []string) error {
 		if er != nil {
 			return er
 		}
-		if other.Reconcile || (other.InFlight != nil && other.InFlight.Role == "worker") {
+		if other.Reconcile || (other.InFlight != nil && other.InFlight.Role == "worker" && !other.InFlight.PrePrompt) {
 			return fmt.Errorf("goal %s needs worker reconciliation", ent.Name())
 		}
 	}
@@ -264,7 +267,7 @@ func Run(args []string) error {
 		return nil
 	}
 	if s.InFlight != nil {
-		if s.InFlight.Role == "worker" {
+		if s.InFlight.Role == "worker" && !s.InFlight.PrePrompt {
 			s.Reconcile = true
 		}
 		s.InFlight = nil
@@ -304,7 +307,7 @@ func Run(args []string) error {
 		if c.Timeout < 0 {
 			return errors.New("invalid role configuration")
 		}
-		if c.Adapter != "" {
+		if c.Adapter == "codex" {
 			if c.Adapter != "codex" || len(c.Command) != 0 || strings.TrimSpace(c.Model) == "" {
 				return errors.New("invalid adapter configuration: expected codex with model and no command")
 			}
@@ -320,7 +323,7 @@ func Run(args []string) error {
 			c.Command = []string{path}
 			continue
 		}
-		if len(c.Command) == 0 || c.Model != "" || c.ReasoningEffort != "" {
+		if len(c.Command) == 0 || (c.Adapter != "acp" && (c.Adapter != "" || c.Model != "" || c.ReasoningEffort != "")) {
 			return errors.New("invalid command configuration")
 		}
 		if strings.Contains(c.Command[0], "/") && !filepath.IsAbs(c.Command[0]) {
@@ -372,7 +375,7 @@ func Run(args []string) error {
 			return e
 		}
 		prefix := fmt.Sprintf("%02d-%s-", s.Attempt, role)
-		flight := &inFlight{role, s.Round, s.Attempt, filepath.Join(rd, prefix)}
+		flight := &inFlight{Role: role, Round: s.Round, Attempt: s.Attempt, Prefix: filepath.Join(rd, prefix), PrePrompt: c.Adapter == "acp"}
 		s.InFlight = flight
 		s.Attempt++
 		if e = save(statePath, s); e != nil {
@@ -383,8 +386,11 @@ func Run(args []string) error {
 		if e = os.WriteFile(flight.Prefix+"request.json", rb, 0600); e != nil {
 			return e
 		}
-		out, stderr, startedCmd, callErr := invoke(root, c, rb)
-		if e = os.WriteFile(flight.Prefix+"stdout.log", out, 0600); e != nil {
+		out, raw, stderr, startedCmd, callErr := invokeAttempt(root, c, rb, func() error {
+			flight.PrePrompt = false
+			return save(statePath, s)
+		})
+		if e = os.WriteFile(flight.Prefix+"stdout.log", raw, 0600); e != nil {
 			return e
 		}
 		if e = os.WriteFile(flight.Prefix+"stderr.log", stderr, 0600); e != nil {
@@ -421,7 +427,7 @@ func Run(args []string) error {
 		if e = atomic(flight.Prefix+"result.json", out); e != nil {
 			return e
 		}
-		refs := []string{flight.Prefix + "result.json", flight.Prefix + "stderr.log"}
+		refs := []string{flight.Prefix + "result.json", flight.Prefix + "stdout.log", flight.Prefix + "stderr.log"}
 		for i, artifact := range result.Artifacts {
 			data, missing, err := readArtifact(root, artifact, role == "guard" && result.Outcome == "needs_work")
 			if err != nil {
@@ -517,6 +523,38 @@ func outputSchema(role string) ([]byte, error) {
 }
 
 func invoke(root string, c roleConfig, input []byte) ([]byte, []byte, bool, error) {
+	out, _, stderr, sent, err := invokeAttempt(root, c, input, nil)
+	return out, stderr, sent, err
+}
+
+func invokeAttempt(root string, c roleConfig, input []byte, beforePrompt func() error) ([]byte, []byte, []byte, bool, error) {
+	if c.Adapter == "acp" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if c.Timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Duration(c.Timeout)*time.Second)
+			defer cancel()
+		}
+		var req struct {
+			Role string `json:"role"`
+		}
+		if err := json.Unmarshal(input, &req); err != nil {
+			return nil, nil, nil, false, err
+		}
+		schema, err := outputSchema(req.Role)
+		if err != nil {
+			return nil, nil, nil, false, err
+		}
+		var raw, stderr bytes.Buffer
+		result, err := acp.Run(ctx, acp.Request{Command: c.Command, Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Stdout: &raw, Stderr: &stderr, BeforePrompt: beforePrompt})
+		return result.JSON, raw.Bytes(), stderr.Bytes(), result.PromptSent, err
+	}
+	out, stderr, started, err := invokeCommand(root, c, input)
+	return out, out, stderr, started, err
+}
+
+func invokeCommand(root string, c roleConfig, input []byte) ([]byte, []byte, bool, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	cancel := func() {}

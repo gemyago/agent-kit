@@ -24,6 +24,7 @@ type Request struct {
 	Command                                                          []string
 	Workspace, Instructions, Schema, Content, Model, ReasoningEffort string
 	Stdout, Stderr                                                   io.Writer
+	BeforePrompt                                                     func() error
 }
 
 // Result contains a single JSON object and whether the prompt may have reached
@@ -185,6 +186,11 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 		id++
 		current := id
 		if prompt {
+			if req.BeforePrompt != nil {
+				if err := req.BeforePrompt(); err != nil {
+					return nil, err
+				}
+			}
 			res.PromptSent = true
 		}
 		if e := send(map[string]any{"jsonrpc": "2.0", "id": current, "method": method, "params": params}); e != nil {

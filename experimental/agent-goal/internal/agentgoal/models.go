@@ -13,10 +13,11 @@ type journalEntry struct {
 }
 
 type inFlight struct {
-	Role    string `json:"role"`
-	Round   int    `json:"round"`
-	Attempt int    `json:"attempt"`
-	Prefix  string `json:"prefix"`
+	Role      string `json:"role"`
+	Round     int    `json:"round"`
+	Attempt   int    `json:"attempt"`
+	Prefix    string `json:"prefix"`
+	PrePrompt bool   `json:"pre_prompt,omitempty"`
 }
 
 type goalState struct {
