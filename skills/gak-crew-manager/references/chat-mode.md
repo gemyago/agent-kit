@@ -52,7 +52,7 @@ Immediately before a read or archive update, check that no newer turn is active
 or completed.
 
 - At startup, the assigned child waits for its parent's delegation turn to finish. Confirm it is still the latest turn and the title starts with `[working]`, then mark the parent read and begin work.
-- After reviewing a handoff, the parent waits for that child's turn to finish and confirms it is still the latest turn. Mark the child read and archive or close it when supported.
+- As soon as a child is no longer needed, verify its handoff turn is complete and still the latest, then mark it read and archive or close it. Check each child before the final report.
 
 Use completion events or bounded waits for those specific turns, not fixed sleeps
 or progress polling. The child never waits for the parent after sending its
