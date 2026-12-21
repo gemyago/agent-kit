@@ -493,6 +493,29 @@ func entry(s *goalState, role, outcome, summary string, refs []string) journalEn
 func entryFlight(f *inFlight, outcome, summary string, refs []string) journalEntry {
 	return journalEntry{f.Round, f.Attempt, f.Role, time.Now().UTC().Format(time.RFC3339), outcome, strings.ReplaceAll(summary, "\n", " "), refs}
 }
+
+var roleOutcomes = map[string][]string{
+	"planner": {"work", "complete", "blocked"},
+	"worker":  {"reported"},
+	"guard":   {"verified", "needs_work", "blocked"},
+}
+
+func outputSchema(role string) ([]byte, error) {
+	outcomes, ok := roleOutcomes[role]
+	if !ok {
+		return nil, fmt.Errorf("unknown role %q", role)
+	}
+	properties := map[string]interface{}{
+		"outcome":    map[string]interface{}{"type": "string", "enum": outcomes},
+		"summary":    map[string]interface{}{"type": "string", "description": "Nonblank summary of the result."},
+		"assignment": map[string]interface{}{"type": "string", "description": "For planner work, describe task, scope and acceptance criteria; otherwise empty."},
+		"evidence":   map[string]interface{}{"type": "string", "description": "For planner completion or guard verification, describe concrete observations for each criterion; otherwise empty."},
+		"reason":     map[string]interface{}{"type": "string", "description": "For blocked, explain why; otherwise empty."},
+		"artifacts":  map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Existing workspace file paths supporting the result, or an empty array."},
+	}
+	return json.Marshal(map[string]interface{}{"type": "object", "properties": properties, "required": []string{"outcome", "summary", "assignment", "evidence", "reason", "artifacts"}, "additionalProperties": false})
+}
+
 func invoke(root string, c roleConfig, input []byte) ([]byte, []byte, bool, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -509,6 +532,23 @@ func invoke(root string, c roleConfig, input []byte) ([]byte, []byte, bool, erro
 		if err := json.Unmarshal(input, &req); err != nil {
 			return nil, nil, false, err
 		}
+		schema, err := outputSchema(req.Role)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		tmp := filepath.Join(root, "tmp")
+		if err = os.MkdirAll(tmp, 0700); err != nil {
+			return nil, nil, false, err
+		}
+		dir, err := os.MkdirTemp(tmp, "agent-goal-schema-")
+		if err != nil {
+			return nil, nil, false, err
+		}
+		defer os.RemoveAll(dir)
+		schemaPath := filepath.Join(dir, "schema.json")
+		if err = os.WriteFile(schemaPath, schema, 0600); err != nil {
+			return nil, nil, false, err
+		}
 		sandbox := "read-only"
 		if req.Role == "worker" {
 			sandbox = "workspace-write"
@@ -517,7 +557,7 @@ func invoke(root string, c roleConfig, input []byte) ([]byte, []byte, bool, erro
 		if c.ReasoningEffort != "" {
 			args = append(args, "--config", "model_reasoning_effort="+c.ReasoningEffort)
 		}
-		args = append(args, "-")
+		args = append(args, "--output-schema", schemaPath, "-")
 		input = append([]byte("Execute the role described in this request. Return only a JSON object without Markdown fences. Follow the instructions in the request.\n\n"), input...)
 	}
 	cmd := exec.Command(c.Command[0], args...)
@@ -611,11 +651,18 @@ func validate(root, role string, r roleResult) error {
 	if strings.TrimSpace(r.Summary) == "" {
 		return errors.New("missing summary")
 	}
+	validOutcome := false
+	for _, outcome := range roleOutcomes[role] {
+		if r.Outcome == outcome {
+			validOutcome = true
+			break
+		}
+	}
+	if !validOutcome {
+		return fmt.Errorf("invalid %s outcome", role)
+	}
 	switch role {
 	case "planner":
-		if r.Outcome != "work" && r.Outcome != "complete" && r.Outcome != "blocked" {
-			return errors.New("invalid planner outcome")
-		}
 		if r.Outcome == "work" && !meaningfulText(r.Assignment) {
 			return errors.New("missing assignment")
 		}
@@ -623,13 +670,9 @@ func validate(root, role string, r roleResult) error {
 			return errors.New("missing completion evidence")
 		}
 	case "worker":
-		if r.Outcome != "reported" {
-			return errors.New("invalid worker outcome")
-		}
+
 	case "guard":
-		if r.Outcome != "verified" && r.Outcome != "needs_work" && r.Outcome != "blocked" {
-			return errors.New("invalid guard outcome")
-		}
+
 		if r.Outcome != "blocked" && !meaningfulText(r.Evidence) {
 			return errors.New("missing guard evidence")
 		}

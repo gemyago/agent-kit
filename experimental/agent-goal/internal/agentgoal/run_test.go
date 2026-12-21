@@ -199,7 +199,7 @@ func TestBuiltInCodexInvocation(t *testing.T) {
 	}
 	defer os.RemoveAll(root)
 	script := filepath.Join(root, "codex")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > args\ncat > prompt\nprintf '{\"outcome\":\"verified\",\"summary\":\"ok\",\"evidence\":\"checked\"}'\n"), 0700); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > args\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --output-schema ]; then cp \"$2\" schema-copy; break; fi; shift; done\ncat > prompt\nprintf '{\"outcome\":\"verified\",\"summary\":\"ok\",\"evidence\":\"checked\"}'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	for _, role := range []string{"planner", "worker", "guard"} {
@@ -220,6 +220,14 @@ func TestBuiltInCodexInvocation(t *testing.T) {
 			if !strings.Contains(string(args), want) {
 				t.Fatalf("missing %s: %s", want, args)
 			}
+		}
+		gotSchema, err := os.ReadFile(filepath.Join(root, "schema-copy"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantSchema, err := outputSchema(role)
+		if err != nil || string(gotSchema) != string(wantSchema) {
+			t.Fatalf("schema: %s %v", gotSchema, err)
 		}
 		prompt, err := os.ReadFile(filepath.Join(root, "prompt"))
 		if err != nil || !strings.Contains(string(prompt), `"instructions":"test"`) {
@@ -274,5 +282,31 @@ func TestCodexFailureReportsConfigurationAndStderrPath(t *testing.T) {
 	s, err := load(filepath.Join(dir, ".agent-goal", "test", "state.json"))
 	if err != nil || s.Status != "paused" || s.Reconcile || len(s.Journal) != 1 {
 		t.Fatalf("state: %+v %v", s, err)
+	}
+}
+
+func TestOutputSchemaMatchesRoleValidation(t *testing.T) {
+	for role, outcomes := range roleOutcomes {
+		data, err := outputSchema(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema struct {
+			Properties map[string]struct {
+				Enum []string `json:"enum"`
+				Type string   `json:"type"`
+			} `json:"properties"`
+			Required   []string `json:"required"`
+			Additional bool     `json:"additionalProperties"`
+		}
+		if err := json.Unmarshal(data, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(schema.Properties["outcome"].Enum, ",") != strings.Join(outcomes, ",") || schema.Properties["summary"].Type != "string" || schema.Properties["evidence"].Type != "string" || schema.Additional || len(schema.Required) != 6 {
+			t.Fatalf("%s: %s", role, data)
+		}
+	}
+	if _, err := outputSchema("unknown"); err == nil {
+		t.Fatal("expected unknown role error")
 	}
 }
