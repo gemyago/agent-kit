@@ -1,6 +1,6 @@
 # agent-kit
 
-Gemyago's skills for AI and agentic workflows.
+Gemyago's skills for AI and agentic workflows. The project is experimental and may change without notice.
 
 ## Available skills
 
