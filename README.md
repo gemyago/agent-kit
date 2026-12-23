@@ -4,6 +4,8 @@ Gemyago's skills for AI and agentic workflows. The project is experimental and m
 
 ## Available skills
 
+- [gak-agent-goal](skills/gak-agent-goal/SKILL.md): Prepare and run goals with independent verification.
+
 - [gak-crew-manager](skills/gak-crew-manager/SKILL.md): Coordinate workers through assignments, handoffs, and verification.
 - [gak-crew-explore](skills/gak-crew-explore/SKILL.md): Explore a task and prepare a brief for the crew manager.
 - [gak-crew-compact](skills/gak-crew-compact/SKILL.md): Compact a crew task into a snapshot and continue in a new manager session.
