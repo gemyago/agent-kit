@@ -21,7 +21,16 @@ func TestSliceFake(t *testing.T) {
 	n := 0
 	mode := "read-only"
 	stage := 0
+	modeChangesModel := kind == "mode-dependencies" || kind == "mode-conflict"
+	model, effort := "old", "low"
 	option := func() string {
+		if modeChangesModel {
+			effortOptions := `[{"value":"low"}]`
+			if model == "new" {
+				effortOptions = `[{"value":"low"},{"value":"high"}]`
+			}
+			return fmt.Sprintf(`[{"id":"model","category":"model","type":"select","currentValue":%q,"options":[{"value":"old"},{"value":"new"}]},{"id":"effort","category":"thought_level","type":"select","currentValue":%q,"options":%s},{"id":"mode","category":"mode","type":"select","currentValue":%q,"options":[{"value":"read-only"},{"value":"workspace-write"}]}]`, model, effort, effortOptions, mode)
+		}
 		if kind == "missing" {
 			return `[]`
 		}
@@ -56,7 +65,21 @@ func TestSliceFake(t *testing.T) {
 			mode = "read-only"
 			fmt.Printf(`{"jsonrpc":"2.0","id":%d,"result":{"sessionId":"s%d","configOptions":%s}}`+"\n", m.ID, n, option())
 		case "session/set_config_option":
-			if kind == "refresh" || kind == "refresh-bad" {
+			if modeChangesModel {
+				switch m.Params.ConfigID {
+				case "model":
+					model, effort = m.Params.Value, "low"
+					if kind == "mode-conflict" && mode == "workspace-write" {
+						mode = "read-only"
+					}
+				case "effort":
+					effort = m.Params.Value
+				case "mode":
+					mode, model, effort = m.Params.Value, "old", "low"
+				default:
+					os.Exit(7)
+				}
+			} else if kind == "refresh" || kind == "refresh-bad" {
 				switch m.Params.ConfigID {
 				case "model":
 					if m.Params.Value != "new" || stage != 0 {
@@ -84,6 +107,9 @@ func TestSliceFake(t *testing.T) {
 			}
 			fmt.Printf(`{"jsonrpc":"2.0","id":%d,"result":{"configOptions":%s}}`+"\n", m.ID, option())
 		case "session/prompt":
+			if modeChangesModel && (mode != "workspace-write" || model != "new" || effort != "high") {
+				os.Exit(7)
+			}
 			if marker := os.Getenv("ACP_PROMPT_MARKER"); marker != "" {
 				_ = os.WriteFile(marker, []byte("prompt"), 0600)
 			}
@@ -163,13 +189,13 @@ func TestSliceLifecycle(t *testing.T) {
 	}
 }
 
-func TestRefreshedOptionsValidateFinalEffectiveMode(t *testing.T) {
+func TestDependentOptionsBeforePrompt(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := workspaceTempDir(t)
-	for _, kind := range []string{"refresh", "refresh-bad"} {
+	for _, kind := range []string{"refresh", "refresh-bad", "mode-dependencies", "mode-conflict"} {
 		t.Run(kind, func(t *testing.T) {
 			marker := filepath.Join(dir, kind)
 			req := Request{Command: []string{"env", "ACP_SLICE=" + kind, "ACP_PROMPT_MARKER=" + marker, exe, "-test.run=^TestSliceFake$"}, Workspace: dir, Model: "new", ReasoningEffort: "high", Mode: "workspace-write"}
@@ -178,9 +204,11 @@ func TestRefreshedOptionsValidateFinalEffectiveMode(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			result, err := c.Run(context.Background(), req)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			result, err := c.Run(ctx, req)
 			_, statErr := os.Stat(marker)
-			if kind == "refresh" {
+			if kind == "refresh" || kind == "mode-dependencies" {
 				if err != nil || !result.PromptSent || statErr != nil {
 					t.Fatalf("result=%+v err=%v marker=%v", result, err, statErr)
 				}

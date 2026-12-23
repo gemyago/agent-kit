@@ -105,6 +105,15 @@ type choice struct {
 	Options []choice `json:"options"`
 }
 
+func hasChoice(cs []choice, value string) bool {
+	for _, c := range cs {
+		if c.Value == value || hasChoice(c.Options, value) {
+			return true
+		}
+	}
+	return false
+}
+
 func values(cs []choice) []string {
 	var out []string
 	for _, c := range cs {
@@ -614,71 +623,78 @@ func (c *Connection) Run(ctx context.Context, req Request) (res Result, err erro
 	timing.Sessions = 1
 	c.sessions++
 	advance("session_configuration")
-	for _, setting := range []struct{ category, value string }{{"model", req.Model}, {"thought_level", req.ReasoningEffort}, {"mode", req.Mode}} {
-		if setting.value == "" {
-			continue
+	type setting struct{ category, value string }
+	modelSettings := []setting{{"model", req.Model}, {"thought_level", req.ReasoningEffort}}
+	modeSetting := setting{"mode", req.Mode}
+	apply := func(s setting) error {
+		if s.value == "" {
+			return nil
 		}
-		found := false
-		var available []string
-		var selected option
 		for _, o := range opts {
-			if o.Category == setting.category && o.Type == "select" {
-				vs := values(o.Options)
-				available = append(available, vs...)
-				if !found {
-					for _, v := range vs {
-						if v == setting.value {
-							found = true
-							selected = o
-							break
-						}
-					}
+			if o.Category != s.category || o.Type != "select" || !hasChoice(o.Options, s.value) {
+				continue
+			}
+			raw, err := request("session/set_config_option", map[string]any{"sessionId": session, "configId": o.ID, "value": s.value}, false)
+			if err != nil {
+				return err
+			}
+			var updated struct {
+				Options []option `json:"configOptions"`
+			}
+			if err = json.Unmarshal(raw, &updated); err != nil {
+				return err
+			}
+			opts = updated.Options
+			for _, applied := range opts {
+				if applied.ID == o.ID && applied.Current == s.value {
+					return nil
 				}
 			}
+			return fmt.Errorf("ACP %s %q was not applied", s.category, s.value)
 		}
-		if !found {
-			return res, fmt.Errorf("ACP %s %q unavailable; choices: %s", setting.category, setting.value, strings.Join(available, ", "))
-		}
-		raw, e = request("session/set_config_option", map[string]any{"sessionId": session, "configId": selected.ID, "value": setting.value}, false)
-		if e != nil {
-			return res, e
-		}
-		var updated struct {
-			Options []option `json:"configOptions"`
-		}
-		if e = json.Unmarshal(raw, &updated); e != nil {
-			return res, e
-		}
-		opts = updated.Options
-		applied := false
+		var available []string
 		for _, o := range opts {
-			if o.ID == selected.ID && o.Current == setting.value {
-				applied = true
+			if o.Category == s.category && o.Type == "select" {
+				available = append(available, values(o.Options)...)
 			}
 		}
-		if !applied {
-			return res, fmt.Errorf("ACP %s %q was not applied", setting.category, setting.value)
+		return fmt.Errorf("ACP %s %q unavailable; choices: %s", s.category, s.value, strings.Join(available, ", "))
+	}
+	effective := func(s setting) bool {
+		if s.value == "" {
+			return true
+		}
+		for _, o := range opts {
+			if o.Category == s.category && o.Type == "select" && o.Current == s.value && hasChoice(o.Options, s.value) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, s := range modelSettings {
+		if e = apply(s); e != nil {
+			return res, e
 		}
 	}
-	// A later setting can change an earlier selection. Verify all configured
-	// values against the final options before sending the prompt.
-	for _, setting := range []struct{ category, value string }{{"model", req.Model}, {"thought_level", req.ReasoningEffort}, {"mode", req.Mode}} {
-		if setting.value == "" {
-			continue
-		}
-		valid := false
-		for _, o := range opts {
-			if o.Category == setting.category && o.Type == "select" && o.Current == setting.value {
-				for _, v := range values(o.Options) {
-					if v == setting.value {
-						valid = true
-					}
-				}
+	if e = apply(modeSetting); e != nil {
+		return res, e
+	}
+	// Selecting the mode can reset the model and reasoning level. Reapply only
+	// displaced settings once, in dependency order, without setting the mode again.
+	for _, s := range modelSettings {
+		if !effective(s) {
+			if e = apply(s); e != nil {
+				return res, e
 			}
 		}
-		if !valid {
-			return res, fmt.Errorf("ACP %s %q is not effective", setting.category, setting.value)
+	}
+	for _, s := range modelSettings {
+		if !effective(s) {
+			return res, fmt.Errorf("ACP %s %q is not effective", s.category, s.value)
 		}
+	}
+	if !effective(modeSetting) {
+		return res, fmt.Errorf("ACP mode %q is not effective", modeSetting.value)
 	}
 
 	if req.OnSessionReady != nil {

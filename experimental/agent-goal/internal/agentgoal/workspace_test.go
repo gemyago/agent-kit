@@ -110,7 +110,9 @@ for line in sys.stdin:
  elif method=='session/set_config_option':
   for o in opts:
    if o['id']==p['configId']: o['currentValue']=p['value']
-  if len(sys.argv)>1 and sys.argv[1]=='drift' and p['configId']=='mode': opts[0]['currentValue']='default'
+  if len(sys.argv)>1 and sys.argv[1] in ('drift','drift-unavailable') and p['configId']=='mode':
+   opts[0]['currentValue']='default'
+   if sys.argv[1]=='drift-unavailable': opts[0]['options']=[{'value':'default'}]
   r={'configOptions':opts}
  elif method=='session/prompt':
   with open('checks','a') as f: f.write(json.dumps({'session':n,'options':opts,'prompt':p})+'\n')
@@ -123,13 +125,13 @@ for line in sys.stdin:
 
 func TestCheckWorkspace(t *testing.T) {
 	for _, shared := range []bool{true} {
-		for _, scenario := range []string{"ok", "rollover", "bad", "mode", "launch", "drift"} {
+		for _, scenario := range []string{"ok", "rollover", "bad", "mode", "launch", "drift", "drift-unavailable"} {
 			t.Run(strings.Join([]string{map[bool]string{true: "shared", false: "per-role"}[shared], scenario}, "/"), func(t *testing.T) {
 				dir := workspaceTestDir(t)
 				fake := filepath.Join(dir, "fake.py")
 				os.WriteFile(fake, []byte(checkFake), 0600)
 				command := []string{"python3", fake}
-				if scenario == "bad" || scenario == "drift" || scenario == "rollover" {
+				if scenario == "bad" || scenario == "drift" || scenario == "drift-unavailable" || scenario == "rollover" {
 					command = append(command, scenario)
 				}
 				if scenario == "launch" {
@@ -157,13 +159,22 @@ func TestCheckWorkspace(t *testing.T) {
 				b, _ := json.Marshal(cfg)
 				os.WriteFile(configPath(dir), b, 0600)
 				err := Run([]string{"check", "--workspace", dir})
-				if (scenario == "ok" || scenario == "rollover") && err != nil {
+				passing := scenario == "ok" || scenario == "rollover" || scenario == "drift"
+				if passing && err != nil {
 					t.Fatal(err)
 				}
-				if scenario != "ok" && scenario != "rollover" && (err == nil || !strings.Contains(err.Error(), "planner")) {
+				if !passing && (err == nil || !strings.Contains(err.Error(), "planner")) {
 					t.Fatalf("error: %v", err)
 				}
-				if scenario == "ok" || scenario == "rollover" {
+				if scenario == "drift-unavailable" {
+					if !strings.Contains(err.Error(), `check planner (session_configuration): ACP model "model1" unavailable`) {
+						t.Fatalf("error: %v", err)
+					}
+					if _, err := os.Stat(filepath.Join(dir, "checks")); !os.IsNotExist(err) {
+						t.Fatalf("unexpected prompt: %v", err)
+					}
+				}
+				if passing {
 					b, _ = os.ReadFile(filepath.Join(dir, "checks"))
 					lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 					if len(lines) != 3 {
