@@ -2,7 +2,6 @@
 name: gak-crew-manager
 description: "Coordinate a configured crew through task notes, handoffs, and verification."
 ---
-
 # Crew manager
 
 Read the personal configuration at `~/.gemyago-agent-kit/crew-manager.yaml`
@@ -39,15 +38,21 @@ Use sequential invocation IDs such as `001`. Keep delegation messages short:
 point to these files and relevant prior notes rather than repeating their content.
 Nothing under `tmp/crew-manager/` may be committed.
 
+## Explore your capabilities 
+
+Identify the environment your'e running in, it can be harness or harness-manager controlling the harness. Explore skills and tools your environment provides to manage sessions, chats, separate agents or similar. It may include tools directly available to you, or skills pointing on CLIs to control your harness or harness-manager.
+
+When multiple supported mechanisms can start workers, prefer one with built-in task tracking, completion notification, and worker supervision for assignments that need a result back.
+
 ## Choose the session mode
 
 Default to chat mode when the harness provides tools or skills to run 
-separate worker chats or sessions; otherwise use native subagents. Ask once for task-level approval only when the harness
+separate chats or sessions; otherwise use native subagents. Ask once for task-level approval only when the harness
 requires it and it has not already been granted;
 
 In chat mode, delegate through separate worker chats. Selecting chat mode authorizes creating those chats and exchanging task messages with them. If a higher-priority instruction prevents this, quote the exact instruction and obtain the user's agreement before switching modes.
 
-For chat mode, read [chat-mode.md](references/chat-mode.md) before delegation.
+Always read [chat-mode.md](references/chat-mode.md) before doing any orchestration in this mode.
 
 ## Delegate
 

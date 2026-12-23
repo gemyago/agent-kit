@@ -30,6 +30,9 @@ prefix before yielding:
 | `[done]` | Work and required verification are complete. | Unread. |
 
 Name children `[child] <base title> - <invocationId padded to four digits>`.
+The manager sets each child's title when creating the chat if supported;
+otherwise, rename it immediately after creation. Confirm the title was applied
+before yielding. Do not rely on the worker to rename itself.
 If the base changes, update all task chats and preserve their prefixes and IDs.
 
 Create a fresh chat per assignment and always for independent verification.
