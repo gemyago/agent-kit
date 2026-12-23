@@ -17,7 +17,7 @@ Create `agent-goal.json` in the workspace. The built-in adapter uses an installe
 }
 ```
 
-Reasoning effort is optional; when omitted Codex uses its default. Supported values are `none`, `minimal`, `low`, `medium`, `high`, and `xhigh`; model availability may vary. Each role may instead use `"command": ["executable", "arguments"]` for an external adapter using the existing stdin/stdout JSON protocol. For example, the legacy Python adapter remains available at `adapters/codex.py`. For a plain command, omit `adapter`, `model`, and `reasoning_effort`. ACP roles use the configuration below.
+Reasoning effort is optional; when omitted Codex uses its default. Supported values are `none`, `minimal`, `low`, `medium`, `high`, and `xhigh`; model availability may vary. Each role may instead use `"command": ["executable", "arguments"]` for an external adapter using the existing stdin/stdout JSON protocol. For a plain command, omit `adapter`, `model`, and `reasoning_effort`. ACP roles use the configuration below.
 
 ## ACP launchers
 
@@ -59,3 +59,7 @@ tmp/agent-goal run skill-links --workspace "$PWD/tmp/goal-trial"
 ```
 
 The journal points to role records under the trial workspace's `.agent-goal/` directory. If a worker's outcome is uncertain, inspect its effects and resume with `--reconcile 'what happened'`.
+
+## Migrating the Python adapter
+
+The Python wrapper `adapters/codex.py` has been removed. For each role whose `command` explicitly invokes that script, replace the command with `"adapter": "codex"` and optionally set `model`, `reasoning_effort`, and `timeout_seconds` as shown above. Install and authenticate Codex separately. Alternatively configure an ACP launcher as described above; unrelated plain-command adapters continue to use the JSON protocol.
