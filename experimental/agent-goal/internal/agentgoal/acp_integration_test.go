@@ -23,11 +23,7 @@ func TestACPIntegrationCheck(t *testing.T) {
 	}{
 		{
 			name: "OMP", executableEnv: "AGENT_GOAL_OMP_BIN",
-			launcher: []string{
-				"omp", "--mode", "acp", "--no-session", "--no-extensions",
-				"--only-mcp", "__agent_goal_none__", "--no-lsp", "--offline",
-				"--approval-mode", "write", "--tools", "read,grep,glob,edit,write",
-			},
+			launcher:    []string{"omp", "acp"},
 			plannerMode: "plan", workerMode: "default", guardMode: "plan",
 		},
 		{
