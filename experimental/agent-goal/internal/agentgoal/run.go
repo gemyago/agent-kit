@@ -169,6 +169,10 @@ func Run(args []string) (runErr error) {
 	rounds := fs.Int("rounds", 5, "round limit")
 	note := fs.String("note", "", "operator note")
 	reconcile := fs.String("reconcile", "", "worker reconciliation")
+	var onExit *string
+	if op == "run" {
+		onExit = fs.String("on-exit", "", "executable called after run")
+	}
 	rest := args[2:]
 	goalFile := ""
 	if op == "register" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
@@ -178,9 +182,26 @@ func Run(args []string) (runErr error) {
 	if e := fs.Parse(rest); e != nil {
 		return e
 	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected positional arguments")
+	}
 	root, e := workspace(*ws)
 	if e != nil {
 		return e
+	}
+	if op == "run" && *onExit != "" {
+		defer func() {
+			outcome := "failed"
+			if runErr == nil {
+				outcome = "paused"
+				if state, err := load(filepath.Join(root, ".agent-goal", id, "state.json")); err == nil && state.Status == "complete" {
+					outcome = "complete"
+				}
+			}
+			if err := runExitHook(*onExit, id, root, outcome); err != nil {
+				fmt.Fprintf(os.Stderr, "on-exit hook: %v\n", err)
+			}
+		}()
 	}
 	store := filepath.Join(root, ".agent-goal")
 	dir := filepath.Join(store, id)
@@ -350,7 +371,7 @@ func Run(args []string) (runErr error) {
 			connectionLogs = append(connectionLogs, f)
 		}
 		var err error
-		connection, err = acp.Open(acp.Request{Command: cfg.Agent.ACP, Workspace: root, Stdout: connectionLogs[0], Stderr: connectionLogs[1], Diagnostics: connectionLogs[2]})
+		connection, err = acp.Open(acp.Request{Command: cfg.Agent.ACP, Workspace: root, Stdout: connectionLogs[0], Stderr: connectionLogs[1], Diagnostics: connectionLogs[2], OnLauncherStart: launcherStart})
 		return err
 	}
 
@@ -402,19 +423,15 @@ func Run(args []string) (runErr error) {
 		if e = os.WriteFile(flight.Prefix+"request.json", rb, 0600); e != nil {
 			return e
 		}
-		fmt.Fprintf(os.Stderr, "round %d attempt %d %s: starting ACP setup\n", flight.Round, flight.Attempt, role)
 		out, _, _, startedCmd, callErr := invokeAttemptShared(root, c, rb, flight.Prefix, &connection, shared, openShared, func() error {
 			flight.PrePrompt = false
 			if err := save(statePath, s); err != nil {
 				return err
 			}
-			fmt.Fprintf(os.Stderr, "round %d attempt %d %s: setup complete; sending prompt and waiting for result\n", flight.Round, flight.Attempt, role)
 			return nil
 		}, func(t acp.Timing) {
 			processes += t.Processes
 			sessions += t.Sessions
-			b, _ := json.Marshal(t)
-			fmt.Fprintf(os.Stderr, "round %d attempt %d %s timing: %s\n", flight.Round, flight.Attempt, role, b)
 		})
 		var result roleResult
 		if callErr == nil {
@@ -501,6 +518,22 @@ func Run(args []string) (runErr error) {
 		}
 	}
 }
+func launcherStart() { fmt.Fprintln(os.Stderr, "starting ACP launcher") }
+
+func humanDuration(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%d ms", d.Round(time.Millisecond)/time.Millisecond)
+	}
+	return d.Round(10 * time.Millisecond).String()
+}
+
+func runExitHook(path, id, root, outcome string) error {
+	cmd := exec.Command(path)
+	cmd.Env = append(os.Environ(), "AGENT_GOAL_ID="+id, "AGENT_GOAL_WORKSPACE="+root, "AGENT_GOAL_OUTCOME="+outcome)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
 func mustJSON(v interface{}) []byte {
 	b, e := json.Marshal(v)
 	if e != nil {
@@ -596,6 +629,19 @@ func invokeAttemptShared(root string, c roleConfig, input []byte, prefix string,
 				onTiming(t)
 			}
 		}}
+		if prefix != "" && beforePrompt != nil {
+			var progress struct {
+				Round int `json:"round"`
+			}
+			_ = json.Unmarshal(input, &progress)
+			request.OnLauncherStart = launcherStart
+			request.OnLauncherReady = func(d time.Duration) { fmt.Fprintf(os.Stderr, "ACP launcher ready (%s)\n", humanDuration(d)) }
+			request.OnSessionOpen = func() { fmt.Fprintf(os.Stderr, "round %d %s: opening ACP session\n", progress.Round, req.Role) }
+			request.OnSessionReady = func(d time.Duration) {
+				fmt.Fprintf(os.Stderr, "round %d %s: waiting for result (session setup %s)\n", progress.Round, req.Role, humanDuration(d))
+			}
+		}
+
 		var result acp.Result
 		if shared {
 			if err = openShared(); err == nil {

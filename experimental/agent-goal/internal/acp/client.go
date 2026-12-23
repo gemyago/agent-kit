@@ -27,6 +27,10 @@ type Request struct {
 	Stdout, Stderr, Diagnostics                                            io.Writer
 	BeforePrompt                                                           func() error
 	OnTiming                                                               func(Timing)
+	OnLauncherStart                                                        func()
+	OnLauncherReady                                                        func(time.Duration)
+	OnSessionOpen                                                          func()
+	OnSessionReady                                                         func(time.Duration)
 }
 
 // Result contains a single JSON object and whether the prompt may have reached
@@ -166,6 +170,9 @@ func open(req Request, cold bool) (*Connection, error) {
 	stderr, e := cmd.StderrPipe()
 	if e != nil {
 		return nil, e
+	}
+	if req.OnLauncherStart != nil {
+		req.OnLauncherStart()
 	}
 	if e = cmd.Start(); e != nil {
 		return nil, e
@@ -596,8 +603,14 @@ func (c *Connection) run(ctx context.Context, req Request, started time.Time) (r
 		c.supports = len(init.Capabilities.Session.SystemPrompt) > 0 && string(init.Capabilities.Session.SystemPrompt) != "null" && string(init.Capabilities.Session.SystemPrompt) != "false"
 		c.closeSupported = len(init.Capabilities.Session.Close) > 0 && string(init.Capabilities.Session.Close) != "null" && string(init.Capabilities.Session.Close) != "false"
 		c.initialized = true
+		if req.OnLauncherReady != nil {
+			req.OnLauncherReady(time.Since(stageStart) + c.openDuration)
+		}
 	}
 	advance("session_creation")
+	if req.OnSessionOpen != nil {
+		req.OnSessionOpen()
+	}
 	instructions := req.Instructions + "\n\nReturn exactly one JSON object matching this schema, without Markdown:\n" + req.Schema
 	supports := c.supports
 	newParams := map[string]any{"cwd": req.Workspace, "mcpServers": []any{}}
@@ -697,6 +710,9 @@ func (c *Connection) run(ctx context.Context, req Request, started time.Time) (r
 		}
 	}
 
+	if req.OnSessionReady != nil {
+		req.OnSessionReady(timing.SessionCreation + time.Since(stageStart))
+	}
 	content := req.Content
 	if !supports {
 		content = instructions + "\n\n" + content

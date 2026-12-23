@@ -13,7 +13,15 @@ import (
 
 func TestRunnerProcess(t *testing.T) {
 	if dir := os.Getenv("AG_TEST_WORKSPACE"); dir != "" {
-		if err := Run([]string{"run", "test", "--workspace", dir}); err != nil {
+		args := []string{"run", "test", "--workspace", dir}
+		if extra := os.Getenv("AG_TEST_ARGS"); extra != "" {
+			var more []string
+			if err := json.Unmarshal([]byte(extra), &more); err != nil {
+				panic(err)
+			}
+			args = append(args, more...)
+		}
+		if err := Run(args); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
@@ -101,14 +109,13 @@ for line in sys.stdin:
 				t.Fatalf("timed out waiting for %s: %s", name, read("err"))
 			}
 			wait("setup")
-			first := "round 1 attempt 1 planner: starting ACP setup\n"
-			second := "round 1 attempt 1 planner: setup complete; sending prompt and waiting for result\n"
+			first := "starting ACP launcher\n"
 			if read("err") != first || read("out") != "" {
 				t.Fatalf("setup output: %q %q", read("err"), read("out"))
 			}
 			os.WriteFile(filepath.Join(dir, "setup-release"), nil, 0600)
 			wait("prompt")
-			if read("err") != first+second || read("out") != "" {
+			if !strings.HasPrefix(read("err"), first+"ACP launcher ready (") || !strings.Contains(read("err"), "round 1 planner: opening ACP session\nround 1 planner: waiting for result (session setup ") || read("out") != "" {
 				t.Fatalf("prompt output: %q %q", read("err"), read("out"))
 			}
 			os.WriteFile(filepath.Join(dir, "prompt-release"), nil, 0600)
