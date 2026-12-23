@@ -27,7 +27,7 @@ func TestCompleteThroughGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := `{"planner":{"command":["/bin/sh","-c","echo '{\"outcome\":\"complete\",\"summary\":\"ready\",\"evidence\":\"checked\",\"artifacts\":[\"input.md\"]}'"]},"worker":{"command":["/bin/sh","-c","exit 1"]},"guard":{"command":["/bin/sh","-c","echo '{\"outcome\":\"verified\",\"summary\":\"verified\",\"evidence\":\"inspected\"}'"]}}`
-	if err = os.WriteFile(filepath.Join(dir, "agent-goal.json"), []byte(cfg), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(dir, "agent-goal.json"), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err = Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
@@ -40,7 +40,7 @@ func TestCompleteThroughGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Journal) > 0 && len(s.Journal[0].References) != 4 {
+	if len(s.Journal) > 0 && len(s.Journal[0].References) != 5 {
 		t.Fatalf("missing copied evidence reference: %+v", s.Journal[0])
 	}
 	if s.Status != "complete" || len(s.Journal) != 2 {
@@ -61,7 +61,7 @@ func TestWorkerFailureRequiresReconciliationAcrossGoals(t *testing.T) {
 	goal := filepath.Join(dir, "goal.md")
 	os.WriteFile(goal, []byte("test"), 0600)
 	cfg := `{"planner":{"command":["/bin/sh","-c","echo '{\"outcome\":\"work\",\"summary\":\"task\",\"assignment\":{\"task\":\"edit\"}}'"]},"worker":{"command":["/bin/sh","-c","echo changed > changed; exit 1"]},"guard":{"command":["/bin/sh","-c","exit 1"]}}`
-	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), []byte(cfg), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"first", "second"} {
@@ -157,7 +157,7 @@ func TestRoundLimitResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := `{"planner":{"command":["/bin/sh","-c","if [ -f planned ]; then echo '{\"outcome\":\"complete\",\"summary\":\"done\",\"evidence\":\"checked\"}'; else touch planned; echo '{\"outcome\":\"work\",\"summary\":\"task\",\"assignment\":{\"task\":\"edit\"}}'; fi"]},"worker":{"command":["/bin/sh","-c","echo '{\"outcome\":\"reported\",\"summary\":\"changed and checked\"}'"]},"guard":{"command":["/bin/sh","-c","echo '{\"outcome\":\"verified\",\"summary\":\"checked\",\"evidence\":\"observed\"}'"]}}`
-	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), []byte(cfg), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
@@ -183,106 +183,6 @@ func TestRoundLimitResume(t *testing.T) {
 	}
 	if s.Status != "complete" || len(s.Journal) != 5 {
 		t.Fatalf("resume: %+v", s)
-	}
-}
-
-func TestBuiltInCodexInvocation(t *testing.T) {
-	base, err := filepath.Abs("../../../../tmp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.MkdirAll(base, 0700); err != nil {
-		t.Fatal(err)
-	}
-	root, err := os.MkdirTemp(base, "codex-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(root)
-	script := filepath.Join(root, "codex")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > args\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --output-schema ]; then cp \"$2\" schema-copy; break; fi; shift; done\ncat > prompt\nprintf '{\"outcome\":\"verified\",\"summary\":\"ok\",\"evidence\":\"checked\"}'\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	for _, role := range []string{"planner", "worker", "guard"} {
-		c := roleConfig{Adapter: "codex", Model: "gpt-6-luna", ReasoningEffort: "high", Command: []string{script}}
-		out, _, _, err := invoke(root, c, []byte(`{"role":"`+role+`","instructions":"test"}`))
-		if err != nil || !json.Valid(out) {
-			t.Fatalf("%s: %s %v", role, out, err)
-		}
-		args, err := os.ReadFile(filepath.Join(root, "args"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		sandbox := "read-only"
-		if role == "worker" {
-			sandbox = "workspace-write"
-		}
-		for _, want := range []string{"gpt-6-luna", "model_reasoning_effort=high", sandbox} {
-			if !strings.Contains(string(args), want) {
-				t.Fatalf("missing %s: %s", want, args)
-			}
-		}
-		gotSchema, err := os.ReadFile(filepath.Join(root, "schema-copy"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantSchema, err := outputSchema(role)
-		if err != nil || string(gotSchema) != string(wantSchema) {
-			t.Fatalf("schema: %s %v", gotSchema, err)
-		}
-		prompt, err := os.ReadFile(filepath.Join(root, "prompt"))
-		if err != nil || !strings.Contains(string(prompt), `"instructions":"test"`) {
-			t.Fatalf("prompt: %s %v", prompt, err)
-		}
-	}
-}
-
-func TestCodexFailureReportsConfigurationAndStderrPath(t *testing.T) {
-	base, err := filepath.Abs("../../../../tmp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(base, 0700); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.MkdirTemp(base, "codex-failure-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	bin := filepath.Join(dir, "codex")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'unsupported reasoning effort for this model' >&2\nexit 2\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	goal := filepath.Join(dir, "goal.md")
-	if err := os.WriteFile(goal, []byte("test"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	cfg := `{"planner":{"adapter":"codex","model":"test-model","reasoning_effort":"high"},"worker":{"command":["/bin/sh"]},"guard":{"command":["/bin/sh"]}}`
-	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), []byte(cfg), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
-		t.Fatal(err)
-	}
-	err = Run([]string{"run", "test", "--workspace", dir})
-	log := filepath.Join(dir, ".agent-goal", "test", "rounds", "0001", "01-planner-stderr.log")
-	if err == nil {
-		t.Fatal("expected failure")
-	}
-	for _, want := range []string{"test-model", "high", "exit status 2", log} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("missing %q in %v", want, err)
-		}
-	}
-	b, err := os.ReadFile(log)
-	if err != nil || !strings.Contains(string(b), "unsupported reasoning effort") {
-		t.Fatalf("stderr: %s %v", b, err)
-	}
-	s, err := load(filepath.Join(dir, ".agent-goal", "test", "state.json"))
-	if err != nil || s.Status != "paused" || s.Reconcile || len(s.Journal) != 1 {
-		t.Fatalf("state: %+v %v", s, err)
 	}
 }
 
@@ -350,7 +250,7 @@ for line in sys.stdin:
 			os.WriteFile(goal, []byte("goal"), 0600)
 			cfg := config{Planner: roleConfig{Command: []string{"/bin/sh", "-c", `echo '{"outcome":"work","summary":"task","assignment":"edit"}'`}}, Worker: roleConfig{Adapter: "acp", Command: []string{"python3", path, tc.response}, Model: tc.model}, Guard: roleConfig{Command: []string{"/bin/sh", "-c", "exit 1"}}}
 			b, _ := json.Marshal(cfg)
-			os.WriteFile(filepath.Join(dir, "agent-goal.json"), b, 0600)
+			os.WriteFile(filepath.Join(dir, "agent-goal.json"), fakeConfig(t, dir, b), 0600)
 			if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
 				t.Fatal(err)
 			}
@@ -409,4 +309,110 @@ func TestACPStreamsLogsBeforeExit(t *testing.T) {
 	}
 	<-done
 	t.Fatal("raw logs were not visible while the agent was running")
+}
+
+// fakeConfig wraps old shell fixtures in a minimal ACP transport, exercising the real runner.
+func fakeConfig(t *testing.T, dir string, data []byte) []byte {
+	t.Helper()
+	path := filepath.Join(dir, "fake-acp.py")
+	script := `import json,sys,subprocess
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); i=m.get('id')
+ if method=='initialize': r={'protocolVersion':1,'agentCapabilities':{}}
+ elif method=='session/new': r={'sessionId':'s','configOptions':[]}
+ elif method=='session/prompt':
+  p=subprocess.run(sys.argv[1:],capture_output=True,text=True)
+  if p.returncode: sys.exit(p.returncode)
+  value=json.loads(p.stdout)
+  for key in ('assignment','evidence','reason'): value.setdefault(key,'')
+  if isinstance(value['assignment'],dict): value['assignment']=json.dumps(value['assignment'])
+  value.setdefault('artifacts',[])
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':json.dumps(value)}}}}),flush=True)
+  r={'stopReason':'end_turn'}
+ else: continue
+ print(json.dumps({'jsonrpc':'2.0','id':i,'result':r}),flush=True)
+`
+	if err := os.WriteFile(path, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var c config
+	if err := json.Unmarshal(data, &c); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []*roleConfig{&c.Planner, &c.Worker, &c.Guard} {
+		if len(role.Command) > 0 && role.Command[0] == "/bin/sh" {
+			role.Command = append([]string{"python3", path}, role.Command...)
+		}
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestDecodeResultRejectsInvalidSchema(t *testing.T) {
+	for _, data := range []string{`bad`, `{}`, `{"outcome":"reported","summary":"ok","assignment":{},"evidence":"","reason":"","artifacts":[]}`, `{"outcome":"reported","summary":"ok","assignment":"","evidence":"","reason":"","artifacts":[],"extra":1}`} {
+		var result roleResult
+		if decodeResult([]byte(data), &result) == nil {
+			t.Errorf("accepted %s", data)
+		}
+	}
+}
+
+func TestInterruptedWorkerRequiresReconciliation(t *testing.T) {
+	base, _ := filepath.Abs("../../../../tmp")
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(base, "interrupted-worker-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	goal := filepath.Join(dir, "goal.md")
+	if err := os.WriteFile(goal, []byte("goal"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".agent-goal", "test", "state.json")
+	s, err := load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.InFlight = &inFlight{Role: "worker", Round: 1, Attempt: 1, PrePrompt: false}
+	if err := save(path, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"run", "test", "--workspace", dir}); err == nil || !strings.Contains(err.Error(), "reconcil") {
+		t.Fatalf("expected reconciliation: %v", err)
+	}
+}
+
+func TestRemovedAdapterRejected(t *testing.T) {
+	base, _ := filepath.Abs("../../../../tmp")
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(base, "removed-adapter-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	goal := filepath.Join(dir, "goal.md")
+	if err := os.WriteFile(goal, []byte("goal"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"planner":{"adapter":"codex","command":["/bin/true"]},"worker":{"command":["/bin/true"]},"guard":{"command":["/bin/true"]}}`
+	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"run", "test", "--workspace", dir}); err == nil || !strings.Contains(err.Error(), "adapter") {
+		t.Fatalf("expected adapter rejection: %v", err)
+	}
 }

@@ -1,1 +1,1 @@
-Perform the assignment within scope. Return a JSON object with outcome reported and a nonblank string summary describing changes, checks and unfinished work; this result is the report. List only existing regular files within the workspace in artifacts; do not list directories.
+Perform the assignment within scope. Describe changes, checks and unfinished work. List only existing regular files within the workspace as artifacts; do not list directories.

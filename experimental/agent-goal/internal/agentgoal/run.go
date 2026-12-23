@@ -307,24 +307,8 @@ func Run(args []string) error {
 		if c.Timeout < 0 {
 			return errors.New("invalid role configuration")
 		}
-		if c.Adapter == "codex" {
-			if c.Adapter != "codex" || len(c.Command) != 0 || strings.TrimSpace(c.Model) == "" {
-				return errors.New("invalid adapter configuration: expected codex with model and no command")
-			}
-			switch c.ReasoningEffort {
-			case "", "none", "minimal", "low", "medium", "high", "xhigh":
-			default:
-				return fmt.Errorf("unsupported reasoning effort %q", c.ReasoningEffort)
-			}
-			path, err := exec.LookPath("codex")
-			if err != nil {
-				return fmt.Errorf("codex executable: %w", err)
-			}
-			c.Command = []string{path}
-			continue
-		}
-		if len(c.Command) == 0 || (c.Adapter != "acp" && (c.Adapter != "" || c.Model != "" || c.ReasoningEffort != "")) {
-			return errors.New("invalid command configuration")
+		if len(c.Command) == 0 || strings.TrimSpace(c.Command[0]) == "" || (c.Adapter != "" && c.Adapter != "acp") {
+			return errors.New("invalid role configuration: command must be an ACP launcher and adapter must be omitted or acp")
 		}
 		if strings.Contains(c.Command[0], "/") && !filepath.IsAbs(c.Command[0]) {
 			c.Command[0] = filepath.Join(root, c.Command[0])
@@ -375,7 +359,7 @@ func Run(args []string) error {
 			return e
 		}
 		prefix := fmt.Sprintf("%02d-%s-", s.Attempt, role)
-		flight := &inFlight{Role: role, Round: s.Round, Attempt: s.Attempt, Prefix: filepath.Join(rd, prefix), PrePrompt: c.Adapter == "acp"}
+		flight := &inFlight{Role: role, Round: s.Round, Attempt: s.Attempt, Prefix: filepath.Join(rd, prefix), PrePrompt: true}
 		s.InFlight = flight
 		s.Attempt++
 		if e = save(statePath, s); e != nil {
@@ -386,28 +370,13 @@ func Run(args []string) error {
 		if e = os.WriteFile(flight.Prefix+"request.json", rb, 0600); e != nil {
 			return e
 		}
-		out, raw, stderr, startedCmd, callErr := invokeAttempt(root, c, rb, flight.Prefix, func() error {
+		out, _, _, startedCmd, callErr := invokeAttempt(root, c, rb, flight.Prefix, func() error {
 			flight.PrePrompt = false
 			return save(statePath, s)
 		})
-		if c.Adapter != "acp" {
-			if e = os.WriteFile(flight.Prefix+"stdout.log", raw, 0600); e != nil {
-				return e
-			}
-			if e = os.WriteFile(flight.Prefix+"stderr.log", stderr, 0600); e != nil {
-				return e
-			}
-		}
-		if callErr != nil && c.Adapter == "codex" {
-			effort := c.ReasoningEffort
-			if effort == "" {
-				effort = "default"
-			}
-			callErr = fmt.Errorf("codex model %q reasoning effort %q failed: %w; stderr: %s", c.Model, effort, callErr, flight.Prefix+"stderr.log")
-		}
 		var result roleResult
 		if callErr == nil {
-			callErr = json.Unmarshal(out, &result)
+			callErr = decodeResult(out, &result)
 		}
 		if callErr == nil {
 			callErr = validate(root, role, result)
@@ -421,9 +390,7 @@ func Run(args []string) error {
 				s.Reason = "worker requires reconciliation: " + s.Reason
 			}
 			refs := []string{flight.Prefix + "stdout.log", flight.Prefix + "stderr.log"}
-			if c.Adapter == "acp" {
-				refs = append(refs, flight.Prefix+"diagnostics.log")
-			}
+			refs = append(refs, flight.Prefix+"diagnostics.log")
 			s.Journal = append(s.Journal, entryFlight(flight, "failed", s.Reason, refs))
 			if e = save(statePath, s); e != nil {
 				return e
@@ -434,9 +401,7 @@ func Run(args []string) error {
 			return e
 		}
 		refs := []string{flight.Prefix + "result.json", flight.Prefix + "stdout.log", flight.Prefix + "stderr.log"}
-		if c.Adapter == "acp" {
-			refs = append(refs, flight.Prefix+"diagnostics.log")
-		}
+		refs = append(refs, flight.Prefix+"diagnostics.log")
 		for i, artifact := range result.Artifacts {
 			data, missing, err := readArtifact(root, artifact, role == "guard" && result.Outcome == "needs_work")
 			if err != nil {
@@ -537,7 +502,7 @@ func invoke(root string, c roleConfig, input []byte) ([]byte, []byte, bool, erro
 }
 
 func invokeAttempt(root string, c roleConfig, input []byte, prefix string, beforePrompt func() error) ([]byte, []byte, []byte, bool, error) {
-	if c.Adapter == "acp" {
+	{
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if c.Timeout > 0 {
@@ -579,101 +544,6 @@ func invokeAttempt(root string, c roleConfig, input []byte, prefix string, befor
 		result, err := acp.Run(ctx, acp.Request{Command: c.Command, Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Stdout: stdoutWriter, Stderr: stderrWriter, Diagnostics: diagWriter, BeforePrompt: beforePrompt})
 		return result.JSON, raw.Bytes(), stderr.Bytes(), result.PromptSent, err
 	}
-	out, stderr, started, err := invokeCommand(root, c, input)
-	return out, out, stderr, started, err
-}
-
-func invokeCommand(root string, c roleConfig, input []byte) ([]byte, []byte, bool, error) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	cancel := func() {}
-	if c.Timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(c.Timeout)*time.Second)
-	}
-	defer cancel()
-	args := c.Command[1:]
-	if c.Adapter == "codex" {
-		var req struct {
-			Role string `json:"role"`
-		}
-		if err := json.Unmarshal(input, &req); err != nil {
-			return nil, nil, false, err
-		}
-		schema, err := outputSchema(req.Role)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		tmp := filepath.Join(root, "tmp")
-		if err = os.MkdirAll(tmp, 0700); err != nil {
-			return nil, nil, false, err
-		}
-		dir, err := os.MkdirTemp(tmp, "agent-goal-schema-")
-		if err != nil {
-			return nil, nil, false, err
-		}
-		defer os.RemoveAll(dir)
-		schemaPath := filepath.Join(dir, "schema.json")
-		if err = os.WriteFile(schemaPath, schema, 0600); err != nil {
-			return nil, nil, false, err
-		}
-		sandbox := "read-only"
-		if req.Role == "worker" {
-			sandbox = "workspace-write"
-		}
-		args = []string{"exec", "--ephemeral", "--color", "never", "--model", c.Model, "--sandbox", sandbox, "--cd", root}
-		if c.ReasoningEffort != "" {
-			args = append(args, "--config", "model_reasoning_effort="+c.ReasoningEffort)
-		}
-		args = append(args, "--output-schema", schemaPath, "-")
-		input = append([]byte("Execute the role described in this request. Return only a JSON object without Markdown fences. Follow the instructions in the request.\n\n"), input...)
-	}
-	cmd := exec.Command(c.Command[0], args...)
-	cmd.Dir = root
-	cmd.Stdin = strings.NewReader(string(input))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var out, errout limitedBuffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errout
-	if e := cmd.Start(); e != nil {
-		return nil, nil, false, e
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	var e error
-	select {
-	case e = <-done:
-	case <-ctx.Done():
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-done
-		e = ctx.Err()
-	}
-	if out.exceeded {
-		e = errors.New("stdout exceeds limit")
-	}
-	return out.Bytes(), errout.Bytes(), true, e
-}
-
-type limitedBuffer struct {
-	data     []byte
-	exceeded bool
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	n := len(p)
-	const limit = 1 << 20
-	if len(b.data)+n > limit {
-		b.exceeded = true
-		p = p[:maxInt(0, limit-len(b.data))]
-	}
-	b.data = append(b.data, p...)
-	return n, nil
-}
-func (b *limitedBuffer) Bytes() []byte { return b.data }
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 // meaningfulText accepts text or nonempty structured collections of text.
@@ -712,6 +582,34 @@ func meaningfulText(raw json.RawMessage) bool {
 		}
 	}
 	return valid(value)
+}
+
+func decodeResult(data []byte, result *roleResult) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, key := range []string{"outcome", "summary", "assignment", "evidence", "reason", "artifacts"} {
+		raw, ok := fields[key]
+		if !ok {
+			return fmt.Errorf("missing result field %s", key)
+		}
+		if key == "artifacts" {
+			var value []string
+			if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+				return fmt.Errorf("invalid result field %s", key)
+			}
+		} else {
+			var value string
+			if err := json.Unmarshal(raw, &value); err != nil || string(raw) == "null" {
+				return fmt.Errorf("invalid result field %s", key)
+			}
+		}
+	}
+	if len(fields) != 6 {
+		return errors.New("unexpected result field")
+	}
+	return json.Unmarshal(data, result)
 }
 
 func validate(root, role string, r roleResult) error {
@@ -822,4 +720,27 @@ func readArtifact(root, name string, allowMissing bool) ([]byte, bool, error) {
 		return nil, false, errors.New("artifact exceeds limit")
 	}
 	return data, false, nil
+}
+
+type limitedBuffer struct {
+	data     []byte
+	exceeded bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	const limit = 1 << 20
+	if len(b.data)+n > limit {
+		b.exceeded = true
+		p = p[:maxInt(0, limit-len(b.data))]
+	}
+	b.data = append(b.data, p...)
+	return n, nil
+}
+func (b *limitedBuffer) Bytes() []byte { return b.data }
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
