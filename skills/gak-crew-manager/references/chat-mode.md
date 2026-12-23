@@ -5,6 +5,19 @@ chats or sessions and receive their handoffs, while keeping crew-manager's task
 files, profiles, and verification rules. Apply the title, read-status, and
 archive/close rules below only when supported and not managed by the harness.
 
+## Before launch
+
+Check the harness-specific skills and capabilities before choosing how to
+launch a worker.
+
+- Use a separate harness specific child chat when supported, otherwise use regular chats as workers
+- Prefer the harness's built-in completion notification. Record the completion
+  route before launching the child.
+- Check how the finished chat will be closed or archived. If direct cleanup is
+  unavailable, choose a managed child chat with automatic expiration or idle
+  cleanup when supported. Verify that it closes or archives the chat itself.
+- Use harness waiting mechanism only if worker can not notify or nudge completion
+
 ## Titles and assignments
 
 Use one base title for the manager and children. The manager replaces its status
@@ -29,8 +42,6 @@ harness requires authorization, include a reference to the original human
 authorization and have workers verify it before messaging the manager. Include
 the delegation turn ID when available and assign one child to clear it.
 
-When a new child chat is started, do not wait for its completion. The child notifies the manager when it is done.
-
 ## Handoff
 
 The worker writes its notes, sends one notice with the slug, invocation ID,
@@ -38,9 +49,10 @@ status, and notes path, then finishes. Include the worker turn ID when available
 A blocker notice states the required decision or action. Do not wait for the
 parent's reply or completion after handoff.
 
-The manager yields after delegation when no independent work remains and resumes
-on the notice. Read the notes and update the journal. Ignore duplicate notices.
-Do not reread the worker's transcript for the handoff.
+When a callback is available, the manager yields after delegation once no
+independent work remains and resumes on the notice. Read the notes and update
+the journal. Ignore duplicate notices. Do not reread the worker's transcript
+for the handoff.
 
 If callbacks are unavailable, arrange a completion wait or user-mediated handoff
 before delegation. Do not substitute progress polling or promise automatic resumption.
