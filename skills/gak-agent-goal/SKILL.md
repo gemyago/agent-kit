@@ -5,6 +5,8 @@ description: "Use Agent Goal for a bounded, repeatable workflow whose iterations
 
 # Agent Goal
 
+Agent Goal is a command-line runner that takes a written workflow and coordinates agents to carry it out and check each step, so you don't have to manage their turns.
+
 ## Decide whether to hand over the loop
 
 - Fix a single typo directly; script a mechanical rename across a known file list.

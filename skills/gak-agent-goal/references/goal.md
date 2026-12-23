@@ -7,6 +7,8 @@ Write the agreed workflow as standalone Markdown. Include decisions, workspace p
 - **Failure and stop conditions:** Say what to repair and recheck, when not to advance, and what requires an operator decision. Do not silently skip items.
 - **Whole-goal acceptance:** Give reproducible checks, expected results, and any direct inspection needed across the entire inventory. This is what the final guard must verify independently.
 
+Before registering, confirm the guard can run the required commands and read the required evidence in the target workspace with its configured noninteractive permissions. A passing launcher `check` proves neither. If a check is unavailable, specify a feasible alternative the guard can verify independently against the same criterion. If no equivalent is available, report the blocker instead of registering, weakening acceptance, or widening permissions.
+
 This is guidance for the planner, worker, and guard, not a script. Do not encode each role turn or invent runner syntax.
 
 ## Example: migrate three endpoints
@@ -28,6 +30,8 @@ Milestones and checks:
 Assign one endpoint at a time. Report changed paths and the command and result. For each endpoint, the guard checks the reader call and verifies response shape and values on success, rejection for unauthorized callers, and not-found for an authorized caller requesting a missing account.
 
 Do not advance while an endpoint fails verification. Fix in-scope failures and recheck the same endpoint. If the typed reader cannot preserve a contract without an out-of-scope change, stop and report the endpoint, reproduction, and decision needed; do not skip it.
+
+Once all three endpoints are verified, propose completion so the final guard can check the whole goal. Do not add a handoff milestone.
 
 Whole-goal acceptance:
 - Run `python -m pytest tests/api/test_account.py tests/api/test_account_limits.py tests/api/test_account_history.py -q`; all pass together and cover the three cases above on each endpoint.
