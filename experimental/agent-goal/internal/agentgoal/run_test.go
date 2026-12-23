@@ -3,8 +3,10 @@ package agentgoal
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -575,4 +577,161 @@ for line in sys.stdin:
 	if err != nil || state.Status != "complete" || len(state.Journal) != 2 {
 		t.Fatalf("state=%+v err=%v", state, err)
 	}
+}
+
+func TestInterruptedWorkerPersistsReconciliationWithoutReplay(t *testing.T) {
+	base, e := filepath.Abs("../../../../tmp")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.MkdirAll(base, 0700); e != nil {
+		t.Fatal(e)
+	}
+	dir, e := os.MkdirTemp(base, "interrupted-worker-")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer os.RemoveAll(dir)
+	script := `import json,sys,os
+n=0
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); i=m.get('id')
+ if method=='initialize': r={'protocolVersion':1,'agentCapabilities':{'sessionCapabilities':{'close':{}}}}
+ elif method=='session/new':
+  n+=1; r={'sessionId':str(n)}
+ elif method=='session/close': r={}
+ elif method=='session/prompt':
+  if n==2:
+   open('worker-prompt','a').write('prompt\n')
+   continue
+  v={'outcome':'work','summary':'task','assignment':'edit','evidence':'','reason':'','artifacts':[]}
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':str(n),'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':json.dumps(v)}}}}),flush=True); r={'stopReason':'end_turn'}
+ else: continue
+ print(json.dumps({'jsonrpc':'2.0','id':i,'result':r}),flush=True)
+`
+	path := filepath.Join(dir, "fake.py")
+	if e = os.WriteFile(path, []byte(script), 0600); e != nil {
+		t.Fatal(e)
+	}
+	goal := filepath.Join(dir, "goal.md")
+	if e = os.WriteFile(goal, []byte("goal"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	cfg, _ := json.Marshal(map[string]interface{}{"agent": map[string]interface{}{"acp": []string{"python3", path}}, "planner": map[string]interface{}{}, "worker": map[string]interface{}{}, "guard": map[string]interface{}{}})
+	if e = os.WriteFile(configPath(dir), cfg, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e = Run([]string{"register", "test", goal, "--workspace", dir}); e != nil {
+		t.Fatal(e)
+	}
+	exe, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestRunnerProcess$")
+	cmd.Env = append(os.Environ(), "AG_TEST_WORKSPACE="+dir)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if e = cmd.Start(); e != nil {
+		t.Fatal(e)
+	}
+	marker := filepath.Join(dir, "worker-prompt")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, e = os.Stat(marker); e == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			cmd.Process.Kill()
+			cmd.Wait()
+			t.Fatal("worker prompt not seen")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if e = cmd.Process.Signal(syscall.SIGTERM); e != nil {
+		t.Fatal(e)
+	}
+	_ = cmd.Wait()
+	state, e := load(filepath.Join(dir, ".agent-goal", "test", "state.json"))
+	if e != nil || !state.Reconcile {
+		t.Fatalf("state=%+v err=%v", state, e)
+	}
+	if e = Run([]string{"run", "test", "--workspace", dir}); e == nil || !strings.Contains(e.Error(), "reconcil") {
+		t.Fatalf("resume %v", e)
+	}
+	data, e := os.ReadFile(marker)
+	if e != nil || string(data) != "prompt\n" {
+		t.Fatalf("replayed %q: %v", data, e)
+	}
+}
+
+func TestSessionLimitPausesRunAndResumeUsesFreshLauncher(t *testing.T) {
+	root, err := filepath.Abs("../../../../tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(root, "runner-session-limit-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	script := `import json,sys
+with open('launches','a') as f: f.write('launch\n')
+n=0
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); i=m.get('id')
+ if method=='initialize': r={'protocolVersion':1,'agentCapabilities':{}}
+ elif method=='session/new':
+  n+=1; r={'sessionId':str(n)}
+ elif method=='session/prompt':
+  text=m['params']['prompt'][0]['text']; role=json.loads(text[text.rfind('\n\n')+2:])['role']
+  with open('prompts','a') as f: f.write(role+'\n')
+  outcome={'planner':'work','worker':'reported','guard':'blocked'}[role]
+  v={'outcome':outcome,'summary':'ok','assignment':'edit','evidence':'checked','reason':'stop','artifacts':[]}
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':str(n),'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':json.dumps(v)}}}}),flush=True); r={'stopReason':'end_turn'}
+ else: continue
+ print(json.dumps({'jsonrpc':'2.0','id':i,'result':r}),flush=True)
+`
+	path := filepath.Join(dir, "fake.py")
+	if err := os.WriteFile(path, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	goal := filepath.Join(dir, "goal.md")
+	if err := os.WriteFile(goal, []byte("goal"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := json.Marshal(map[string]interface{}{"agent": map[string]interface{}{"acp": []string{"python3", path}}, "planner": map[string]interface{}{}, "worker": map[string]interface{}{}, "guard": map[string]interface{}{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath(dir), cfg, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"run", "test", "--workspace", dir}); err == nil || !strings.Contains(err.Error(), "session limit reached") {
+		t.Fatalf("expected session limit: %v", err)
+	}
+	state, err := load(filepath.Join(dir, ".agent-goal", "test", "state.json"))
+	if err != nil || state.Status != "paused" || state.Phase != "guard-assignment" || state.Reconcile || state.InFlight != nil {
+		t.Fatalf("state=%+v err=%v", state, err)
+	}
+	assertFile := func(name, want string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s=%q err=%v", name, got, err)
+		}
+	}
+	assertFile("launches", "launch\n")
+	assertFile("prompts", "planner\nworker\n")
+	if err := Run([]string{"run", "test", "--workspace", dir}); err != nil {
+		t.Fatal(err)
+	}
+	assertFile("launches", "launch\nlaunch\n")
+	assertFile("prompts", "planner\nworker\nguard\n")
 }

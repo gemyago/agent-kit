@@ -361,13 +361,7 @@ func Run(args []string) (runErr error) {
 	}()
 	openShared := func() error {
 		if connection != nil {
-			if connection.Available() {
-				return nil
-			}
-			if err := connection.Close(); err != nil {
-				return err
-			}
-			connection = nil
+			return nil
 		}
 		for _, name := range []string{"stdout", "stderr", "diagnostics"} {
 			f, err := os.CreateTemp(dir, "acp-"+name+"-*.log")
@@ -377,7 +371,7 @@ func Run(args []string) (runErr error) {
 			connectionLogs = append(connectionLogs, f)
 		}
 		var err error
-		connection, err = acp.Open(acp.Request{Command: cfg.Agent.ACP, Workspace: root, Stdout: connectionLogs[len(connectionLogs)-3], Stderr: connectionLogs[len(connectionLogs)-2], Diagnostics: connectionLogs[len(connectionLogs)-1], OnLauncherStart: launcherStart})
+		connection, err = acp.Open(acp.Request{Command: cfg.Agent.ACP, Workspace: root, Stdout: connectionLogs[0], Stderr: connectionLogs[1], Diagnostics: connectionLogs[2], OnLauncherStart: launcherStart})
 		return err
 	}
 

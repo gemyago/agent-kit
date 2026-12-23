@@ -45,6 +45,7 @@ for line in sys.stdin:
  elif method=='session/new':
   n+=1; r={'sessionId':str(n),'configOptions':[]}
  elif method=='session/prompt':
+  with open('prompts','a') as f: f.write(str(n)+'\n')
   text=m['params']['prompt'][0]['text']; role=json.loads(text[text.rfind('\n\n')+2:])['role']
   outcome=('blocked' if mode=='pause' else 'complete') if role=='planner' else 'verified'
   v={'outcome':outcome,'summary':'ok','assignment':'','evidence':'checked','reason':'pause' if outcome=='blocked' else '','artifacts':[]}
@@ -110,6 +111,22 @@ with open(os.path.join(root,'.agent-goal','run.lock'),'a') as lock:
 				}
 			} else if len(calls) != 0 {
 				t.Fatalf("unexpected calls %s", calls)
+			}
+			if tc.mode == "late" {
+				if !strings.Contains(out, "unexpected ACP output during connection close") {
+					t.Fatalf("missing close error: %s", out)
+				}
+				state, err := load(filepath.Join(dir, ".agent-goal", "test", "state.json"))
+				if err != nil || state.Status != "complete" || len(state.Journal) != 2 || state.Journal[0].Outcome != "complete" || state.Journal[1].Outcome != "verified" {
+					t.Fatalf("state=%+v err=%v", state, err)
+				}
+				if err := Run([]string{"run", "test", "--workspace", dir}); err != nil {
+					t.Fatal(err)
+				}
+				prompts, err := os.ReadFile(filepath.Join(dir, "prompts"))
+				if err != nil || string(prompts) != "1\n2\n" {
+					t.Fatalf("prompts %q: %v", prompts, err)
+				}
 			}
 			if tc.mode == "hook-fails" && !strings.Contains(out, "on-exit hook:") {
 				t.Fatalf("missing hook failure: %s", out)
