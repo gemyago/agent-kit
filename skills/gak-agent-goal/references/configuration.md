@@ -23,7 +23,3 @@ Install and authenticate [OpenCode](https://opencode.ai/docs/cli/acp), including
 Install and authenticate [OMP](https://github.com/can1357/oh-my-pi/blob/main/docs/cli-reference.md), then use `"command": ["omp", "acp", "--no-session"]` in each role. Review its [ACP approval settings](https://github.com/can1357/oh-my-pi/blob/main/docs/approval-mode.md#acp-sessions) and configure role-specific access before running. OMP 19.8.9 completed initialization and session creation locally and advertised mode, model, and thought level options; inference and permission enforcement were not tested. Do not assume its approval settings alone provide the desired sandbox.
 
 For all launchers, verify that planner and guard have read-only access and worker writes are confined to the target workspace using the launcher's own controls. These examples do not prove enforcement. Logs can contain sensitive workspace content: inspect the journal's attempt logs for authentication, option, permission, and interrupted-turn failures.
-
-## Migration
-
-Replace the removed built-in `"adapter": "codex"` and Python `adapters/codex.py` configurations with an ACP launcher command as above, retaining model and effort only when advertised. The old plain-command JSON protocol is also removed: a bare command must point to an ACP v1 launcher before reuse. Existing explicit `"adapter": "acp"` configurations may be used during migration; new configurations omit the discriminator.
