@@ -328,7 +328,6 @@ func Run(args []string) error {
 	if e = save(statePath, s); e != nil {
 		return e
 	}
-	startRound := s.Round
 	started := 0
 	for {
 		if s.Phase == "planner" {
@@ -337,9 +336,7 @@ func Run(args []string) error {
 				s.Reason = "round limit reached"
 				return save(statePath, s)
 			}
-			if s.Round > startRound || s.Attempt == 1 {
-				started++
-			}
+			started++
 		}
 		role := s.Phase
 		mode := ""

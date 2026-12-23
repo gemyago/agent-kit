@@ -186,6 +186,43 @@ func TestRoundLimitResume(t *testing.T) {
 	}
 }
 
+func TestPlannerRetryConsumesRoundLimit(t *testing.T) {
+	root, _ := filepath.Abs("../../../../tmp")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(root, "agent-goal-retry-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	goal := filepath.Join(dir, "goal.md")
+	if err := os.WriteFile(goal, []byte("done"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"planner":{"command":["/bin/sh","-c","if [ ! -f failed ]; then touch failed; exit 1; fi; echo '{\"outcome\":\"work\",\"summary\":\"task\",\"assignment\":{\"task\":\"edit\"}}'"]},"worker":{"command":["/bin/sh","-c","echo '{\"outcome\":\"reported\",\"summary\":\"done\"}'"]},"guard":{"command":["/bin/sh","-c","echo '{\"outcome\":\"verified\",\"summary\":\"checked\",\"evidence\":\"observed\"}'"]}}`
+	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"run", "test", "--workspace", dir, "--rounds", "1"}
+	if err := Run(args); err == nil {
+		t.Fatal("expected planner failure")
+	}
+	if err := Run(args); err != nil {
+		t.Fatal(err)
+	}
+	s, err := load(filepath.Join(dir, ".agent-goal", "test", "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Status != "paused" || s.Phase != "planner" || s.Round != 2 || s.Attempt != 1 || len(s.Journal) != 4 || s.Reason != "round limit reached" {
+		t.Fatalf("retry exceeded round limit: %+v", s)
+	}
+}
+
 func TestOutputSchemaMatchesRoleValidation(t *testing.T) {
 	for role, outcomes := range roleOutcomes {
 		data, err := outputSchema(role)
