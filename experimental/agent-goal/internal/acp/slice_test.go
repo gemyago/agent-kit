@@ -21,15 +21,20 @@ func TestSliceFake(t *testing.T) {
 	n := 0
 	mode := "read-only"
 	stage := 0
-	modeChangesModel := kind == "mode-dependencies" || kind == "mode-conflict"
+	setterFailure := strings.HasPrefix(kind, "setter-")
+	dependentSettings := kind == "mode-dependencies" || kind == "mode-conflict" || strings.HasPrefix(kind, "mode-unlocks-") || setterFailure
 	model, effort := "old", "low"
 	option := func() string {
-		if modeChangesModel {
+		if dependentSettings {
+			modelOption := fmt.Sprintf(`{"id":"model","category":"model","type":"select","currentValue":%q,"options":[{"value":"old"},{"value":"new"}]},`, model)
+			if kind == "mode-unlocks-model" && mode == "read-only" {
+				modelOption = ""
+			}
 			effortOptions := `[{"value":"low"}]`
 			if model == "new" {
 				effortOptions = `[{"value":"low"},{"value":"high"}]`
 			}
-			return fmt.Sprintf(`[{"id":"model","category":"model","type":"select","currentValue":%q,"options":[{"value":"old"},{"value":"new"}]},{"id":"effort","category":"thought_level","type":"select","currentValue":%q,"options":%s},{"id":"mode","category":"mode","type":"select","currentValue":%q,"options":[{"value":"read-only"},{"value":"workspace-write"}]}]`, model, effort, effortOptions, mode)
+			return fmt.Sprintf(`[%s{"id":"effort","category":"thought_level","type":"select","currentValue":%q,"options":%s},{"id":"mode","category":"mode","type":"select","currentValue":%q,"options":[{"value":"read-only"},{"value":"workspace-write"}]}]`, modelOption, effort, effortOptions, mode)
 		}
 		if kind == "missing" {
 			return `[]`
@@ -63,9 +68,12 @@ func TestSliceFake(t *testing.T) {
 		case "session/new":
 			n++
 			mode = "read-only"
+			if setterFailure {
+				model = "new"
+			}
 			fmt.Printf(`{"jsonrpc":"2.0","id":%d,"result":{"sessionId":"s%d","configOptions":%s}}`+"\n", m.ID, n, option())
 		case "session/set_config_option":
-			if modeChangesModel {
+			if dependentSettings {
 				switch m.Params.ConfigID {
 				case "model":
 					model, effort = m.Params.Value, "low"
@@ -73,9 +81,28 @@ func TestSliceFake(t *testing.T) {
 						mode = "read-only"
 					}
 				case "effort":
+					if mode == "read-only" {
+						switch kind {
+						case "setter-refusal":
+							fmt.Printf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32602,"message":"setter refused"}}`+"\n", m.ID)
+							continue
+						case "setter-malformed":
+							fmt.Printf(`{"jsonrpc":"2.0","id":%d,"result":{"configOptions":{}}}`+"\n", m.ID)
+							continue
+						}
+						if kind == "setter-ineffective" {
+							break
+						}
+					}
 					effort = m.Params.Value
 				case "mode":
+					if mode == m.Params.Value {
+						os.Exit(7)
+					}
 					mode, model, effort = m.Params.Value, "old", "low"
+					if kind == "mode-unlocks-effort" || setterFailure {
+						model = "new"
+					}
 				default:
 					os.Exit(7)
 				}
@@ -107,7 +134,7 @@ func TestSliceFake(t *testing.T) {
 			}
 			fmt.Printf(`{"jsonrpc":"2.0","id":%d,"result":{"configOptions":%s}}`+"\n", m.ID, option())
 		case "session/prompt":
-			if modeChangesModel && (mode != "workspace-write" || model != "new" || effort != "high") {
+			if dependentSettings && (mode != "workspace-write" || model != "new" || effort != "high") {
 				os.Exit(7)
 			}
 			if marker := os.Getenv("ACP_PROMPT_MARKER"); marker != "" {
@@ -195,10 +222,24 @@ func TestDependentOptionsBeforePrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := workspaceTempDir(t)
-	for _, kind := range []string{"refresh", "refresh-bad", "mode-dependencies", "mode-conflict"} {
-		t.Run(kind, func(t *testing.T) {
-			marker := filepath.Join(dir, kind)
-			req := Request{Command: []string{"env", "ACP_SLICE=" + kind, "ACP_PROMPT_MARKER=" + marker, exe, "-test.run=^TestSliceFake$"}, Workspace: dir, Model: "new", ReasoningEffort: "high", Mode: "workspace-write"}
+	for _, tc := range []struct {
+		name, kind, model, effort, mode, wantErr string
+	}{
+		{"refresh", "refresh", "new", "high", "workspace-write", ""},
+		{"refresh-bad", "refresh-bad", "new", "high", "workspace-write", "mode"},
+		{"mode-dependencies", "mode-dependencies", "new", "high", "workspace-write", ""},
+		{"mode-conflict", "mode-conflict", "new", "high", "workspace-write", "mode"},
+		{"mode-unlocks-effort", "mode-unlocks-effort", "", "high", "workspace-write", ""},
+		{"mode-unlocks-model", "mode-unlocks-model", "new", "high", "workspace-write", ""},
+		{"unavailable-after-mode", "mode-unlocks-effort", "", "max", "workspace-write", `ACP thought_level "max" unavailable; choices: low, high`},
+		{"unavailable-without-mode", "mode-unlocks-effort", "", "high", "", `ACP thought_level "high" unavailable; choices: low`},
+		{"setter-refusal", "setter-refusal", "", "high", "workspace-write", "setter refused"},
+		{"setter-malformed", "setter-malformed", "", "high", "workspace-write", "cannot unmarshal object"},
+		{"setter-ineffective", "setter-ineffective", "", "high", "workspace-write", `ACP thought_level "high" was not applied`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marker := filepath.Join(dir, tc.name)
+			req := Request{Command: []string{"env", "ACP_SLICE=" + tc.kind, "ACP_PROMPT_MARKER=" + marker, exe, "-test.run=^TestSliceFake$"}, Workspace: dir, Model: tc.model, ReasoningEffort: tc.effort, Mode: tc.mode}
 			c, err := Open(req)
 			if err != nil {
 				t.Fatal(err)
@@ -208,11 +249,11 @@ func TestDependentOptionsBeforePrompt(t *testing.T) {
 			defer cancel()
 			result, err := c.Run(ctx, req)
 			_, statErr := os.Stat(marker)
-			if kind == "refresh" || kind == "mode-dependencies" {
+			if tc.wantErr == "" {
 				if err != nil || !result.PromptSent || statErr != nil {
 					t.Fatalf("result=%+v err=%v marker=%v", result, err, statErr)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), "mode") || result.PromptSent || !os.IsNotExist(statErr) {
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) || result.PromptSent || !os.IsNotExist(statErr) {
 				t.Fatalf("result=%+v err=%v marker=%v", result, err, statErr)
 			}
 		})

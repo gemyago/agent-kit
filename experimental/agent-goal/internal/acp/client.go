@@ -626,12 +626,15 @@ func (c *Connection) Run(ctx context.Context, req Request) (res Result, err erro
 	type setting struct{ category, value string }
 	modelSettings := []setting{{"model", req.Model}, {"thought_level", req.ReasoningEffort}}
 	modeSetting := setting{"mode", req.Mode}
-	apply := func(s setting) error {
+	offers := func(o option, s setting) bool {
+		return o.Category == s.category && o.Type == "select" && hasChoice(o.Options, s.value)
+	}
+	apply := func(s setting, deferUnavailable bool) error {
 		if s.value == "" {
 			return nil
 		}
 		for _, o := range opts {
-			if o.Category != s.category || o.Type != "select" || !hasChoice(o.Options, s.value) {
+			if !offers(o, s) {
 				continue
 			}
 			raw, err := request("session/set_config_option", map[string]any{"sessionId": session, "configId": o.ID, "value": s.value}, false)
@@ -646,11 +649,14 @@ func (c *Connection) Run(ctx context.Context, req Request) (res Result, err erro
 			}
 			opts = updated.Options
 			for _, applied := range opts {
-				if applied.ID == o.ID && applied.Current == s.value {
+				if applied.ID == o.ID && applied.Current == s.value && offers(applied, s) {
 					return nil
 				}
 			}
 			return fmt.Errorf("ACP %s %q was not applied", s.category, s.value)
+		}
+		if deferUnavailable {
+			return nil
 		}
 		var available []string
 		for _, o := range opts {
@@ -665,25 +671,27 @@ func (c *Connection) Run(ctx context.Context, req Request) (res Result, err erro
 			return true
 		}
 		for _, o := range opts {
-			if o.Category == s.category && o.Type == "select" && o.Current == s.value && hasChoice(o.Options, s.value) {
+			if o.Current == s.value && offers(o, s) {
 				return true
 			}
 		}
 		return false
 	}
+	// A configured mode may expose missing choices. Defer only failed lookups;
+	// an attempted setter must succeed before any further settings are changed.
 	for _, s := range modelSettings {
-		if e = apply(s); e != nil {
+		if e = apply(s, modeSetting.value != ""); e != nil {
 			return res, e
 		}
 	}
-	if e = apply(modeSetting); e != nil {
+	if e = apply(modeSetting, false); e != nil {
 		return res, e
 	}
-	// Selecting the mode can reset the model and reasoning level. Reapply only
-	// displaced settings once, in dependency order, without setting the mode again.
+	// Use the refreshed options to apply missing or displaced values once,
+	// in dependency order, without setting the mode again.
 	for _, s := range modelSettings {
 		if !effective(s) {
-			if e = apply(s); e != nil {
+			if e = apply(s, false); e != nil {
 				return res, e
 			}
 		}
