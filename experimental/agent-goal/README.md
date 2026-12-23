@@ -7,13 +7,42 @@ mkdir -p tmp
 go -C experimental/agent-goal build -o ../../tmp/agent-goal .
 ```
 
-The binary embeds its role prompts. Choose the runner and target workspace, then run `setup --workspace <path>`. The runner reads only `.agent-goal/agent-goal.json`: setup creates an editable draft there when absent and preserves it when present. Any root `agent-goal.json` is left untouched, and setup does not launch ACP. The draft sets `agent.acp` to `["codex-acp"]` as an example to edit, and gives each role `mode`, `model`, `reasoning_effort`, and `timeout_seconds`. Planner and guard default to `read-only`, worker to `workspace-write`, model and effort are empty, and each timeout is 900 seconds. Review the launcher command and role settings in the [configuration reference](../../skills/gak-agent-goal/references/configuration.md), then run `check --workspace <path>` before registering or running a goal. Check exercises launcher startup, authentication, settings, and a model reply for each role. It prints launcher start and ready progress, including elapsed initialization time, to stderr; passing role results remain on stdout. Configure and verify permission boundaries separately with the launcher's own controls. The runner cancels interactive permission requests.
+The binary embeds its role prompts. Choose the runner and target workspace, then run `setup --workspace <path>`. The runner reads only `.agent-goal/agent-goal.json`: setup creates an editable draft there when absent and preserves it when present. Any root `agent-goal.json` is left untouched, and setup does not launch ACP. The draft is a Codex ACP example: `agent.acp` is `["codex-acp"]`, planner and guard use `read-only`, and worker uses `workspace-write`. Codex ACP 2.17.0 was verified with those modes and fresh sessions. For the other launchers below, replace both the launcher and the Codex mode names.
 
-With the shared `agent.acp` launcher, the runner opens a fresh session for each attempt. Check reports each actual launcher start and ready event, including a start after session-close rollover, on stderr. When session close is unavailable, a further attempt after two sessions fails and pauses the run before prompting; resuming starts another launcher. Failed attempts also invalidate the connection.
+Use the [configuration reference](../../skills/gak-agent-goal/references/configuration.md) to review settings, then run `check --workspace <path>` before registering or running a goal. Each role can select advertised `mode`, `model`, and `reasoning_effort` values. Empty values leave launcher choices in place; a mode may change the launcher-selected model or effort. If mode selection changes an explicitly requested model or effort, the runner tries once to restore the changed settings. It stops before prompting if any explicit setting is unsupported or the settings cannot be applied together.
 
-Attempt protocol frames and diagnostics are bounded separately at 1 MiB each; shared launcher stderr is bounded at 1 MiB per connection and recorded separately from attempt logs. Logs may contain sensitive content. In the matched unnoted local trials, shared setup saved about 19 seconds across 14 sessions; prompt and wall times varied. Codex ACP 2.17.0 was verified with fresh sessions and advertised role modes. The tested Claude Code launcher is described below.
+Check exercises launcher startup, authentication, settings, and a minimal model reply for each role. It prints each launcher start and ready event (including initialization time) to stderr; passing role results stay on stdout. A passing check does not test tool permissions. The runner cancels interactive permission requests; it cannot prevent actions the launcher authorizes without asking.
+
+The runner opens a fresh session for each attempt and reuses the launcher when sessions can be closed. When session close is unavailable, `check` starts a new launcher after two sessions. A goal `run` instead pauses with an error before prompting on the third attempt on that connection; resume to start another launcher. Failed attempts also invalidate the connection.
+
+Attempt protocol frames and diagnostics are bounded separately at 1 MiB each; shared launcher stderr is bounded at 1 MiB per connection and recorded separately from attempt logs. Logs may contain sensitive content. In the matched local trials, shared setup saved about 19 seconds across 14 sessions; prompt and wall times varied.
 
 For durable background execution with a documented origin-resuming notification, `run <goal-id> --workspace <path> --on-exit <executable>` invokes the executable directly once after an accepted run completes, pauses orderly, or fails. State and logs are written and the workspace lock is released first. The executable receives `AGENT_GOAL_ID`, absolute `AGENT_GOAL_WORKSPACE`, and `AGENT_GOAL_OUTCOME` (`complete`, `paused` or `failed`). A run invocation error can accompany a complete persisted goal; hook errors are reported separately and do not replace the run outcome. A hard kill, intake rejection, or failure to resolve an absolute workspace can prevent delivery. Inspect status and journal after notification. Use foreground execution otherwise.
+
+## OMP ACP
+
+Use an installed [OMP](https://github.com/can1357/oh-my-pi) executable on `PATH` or put its absolute path in `agent.acp`. OMP 19.8.12 was tested over ACP v1. `omp acp` starts the stdio server; the example uses `omp --mode acp` so the launcher can take the flags below. Check `omp --version` and set up provider access in the environment that will run Agent Goal. Use an existing authenticated OMP profile, `omp login` for a supported OAuth provider, or the provider's credential environment variables. If you use a named profile, use that same profile for login and launch (set `OMP_PROFILE` in the runner environment). Do not put credentials in `agent.acp`; the runner does not log in for you.
+
+Run `tmp/agent-goal setup --workspace /absolute/path/to/workspace`, then replace that workspace's `.agent-goal/agent-goal.json` with this example for a trusted, disposable workspace:
+
+```json
+{
+  "agent": {
+    "acp": [
+      "omp", "--mode", "acp", "--no-session", "--no-extensions",
+      "--only-mcp", "__agent_goal_none__", "--no-lsp", "--offline",
+      "--approval-mode", "write", "--tools", "read,grep,glob,edit,write"
+    ]
+  },
+  "planner": {"mode": "plan", "model": "", "reasoning_effort": "", "timeout_seconds": 900},
+  "worker": {"mode": "default", "model": "", "reasoning_effort": "", "timeout_seconds": 900},
+  "guard": {"mode": "plan", "model": "", "reasoning_effort": "", "timeout_seconds": 900}
+}
+```
+
+Use an `--only-mcp` name that matches no configured server. Do not substitute `--no-tools`: in the tested version it hid `plan` even with a `--tools` allowlist. `plan` is a planning mode with a writable plan artifact, not a read-only filesystem boundary. The worker uses `default` with native file tools; `--approval-mode write` allowed a write to a sibling of the workspace without an ACP permission request in testing. `--approval-mode always-ask` sent an interactive write request, which Agent Goal cancels; do not expect unattended writes with that setting. The allowlist limits available tools, and `--offline` restricts auxiliary services, not network access. For unattended runs, enforce the desired role-specific file, process, and network boundaries outside OMP, and test them separately using the actual tools you allow.
+
+Run `tmp/agent-goal check --workspace /absolute/path/to/workspace`. The example leaves model and effort to OMP. To pin either, use the exact model ID and effort value advertised by OMP for the selected model. Use `omp models` to find model IDs; `check` reports unavailable choices before prompting. To set a separate OMP planning model, add `"--plan", "<planning-model-id>"` to `agent.acp`; `plan` can switch to it if the role leaves `model` empty. If you set an explicit role model, verify the combination with `check`. OMP 19.8.12 supports `session/close`; the tested launcher reused one process for all three check roles. `--no-session` requests ephemeral sessions; Agent Goal still writes its own attempt logs when running a goal.
 
 ## Claude Code ACP
 

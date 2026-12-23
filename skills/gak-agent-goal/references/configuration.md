@@ -15,7 +15,7 @@ The draft uses one shared ACP v1 launcher over stdio in `agent.acp`. Edit its ar
 
 Authentication and permission controls belong to the launcher. Check exercises launcher startup, authentication, settings, and a minimal model reply for each role; it does not verify permission boundaries. Check prints launcher start and ready messages, including elapsed initialization time, to stderr for each launcher process it actually starts. This includes a new process started after a session-close rollover. Passing role results stay on stdout, and failures identify the role and stage. Configure and verify the desired read and write boundaries separately with the launcher's own controls. Agent Goal cancels interactive permission requests.
 
-`model` and `reasoning_effort` are selected from options advertised by the launcher. If a nonempty requested value is unavailable, the run stops. Leave them empty to use launcher defaults. The runner checks each role's advertised mode before prompting. Unsupported role-level launcher settings are rejected before ACP starts; configuration uses only the shared `agent.acp` field.
+Nonempty `mode`, `model`, and `reasoning_effort` values must match choices advertised by the launcher. Empty values leave the launcher in control. Mode selection can change the selected model and available reasoning levels. If selecting a mode changes an explicitly requested model or effort, the runner tries once to restore the changed settings, model before effort. An unavailable setting or a combination that does not stay in effect stops the attempt before prompting. Unsupported role-level launcher settings are rejected before ACP starts; configuration uses only the shared `agent.acp` field.
 
 ## Codex ACP
 
