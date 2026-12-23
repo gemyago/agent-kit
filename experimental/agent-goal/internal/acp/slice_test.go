@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -19,18 +20,31 @@ func TestSliceFake(t *testing.T) {
 	scan := bufio.NewScanner(os.Stdin)
 	n := 0
 	mode := "read-only"
+	stage := 0
 	option := func() string {
 		if kind == "missing" {
 			return `[]`
 		}
-		return fmt.Sprintf(`[{"id":"m","category":"mode","type":"select","currentValue":%q,"options":[{"value":"read-only"},{"value":"workspace-write"}]}]`, mode)
+		if kind == "refresh" || kind == "refresh-bad" {
+			ids := []string{"mode-old", "mode-model", "mode-final"}
+			model, effort := "old", "low"
+			if stage >= 1 {
+				model = "new"
+			}
+			if stage >= 2 {
+				effort = "high"
+			}
+			return fmt.Sprintf(`[{"id":"model","category":"model","type":"select","currentValue":%q,"options":[{"value":"new"}]},{"id":"effort","category":"thought_level","type":"select","currentValue":%q,"options":[{"value":"high"}]},{"id":%q,"category":"mode","type":"select","currentValue":%q,"options":[{"value":"read-only"},{"value":"workspace-write"}]}]`, model, effort, ids[stage], mode)
+		}
+		return fmt.Sprintf(`[ {"id":"m","category":"mode","type":"select","currentValue":%q,"options":[{"value":"read-only"},{"value":"workspace-write"}]}]`, mode)
 	}
 	for scan.Scan() {
 		var m struct {
 			ID     int    `json:"id"`
 			Method string `json:"method"`
 			Params struct {
-				Value string `json:"value"`
+				Value    string `json:"value"`
+				ConfigID string `json:"configId"`
 			} `json:"params"`
 		}
 		_ = json.Unmarshal(scan.Bytes(), &m)
@@ -42,12 +56,37 @@ func TestSliceFake(t *testing.T) {
 			mode = "read-only"
 			fmt.Printf(`{"jsonrpc":"2.0","id":%d,"result":{"sessionId":"s%d","configOptions":%s}}`+"\n", m.ID, n, option())
 		case "session/set_config_option":
-			mode = m.Params.Value
-			if kind == "drift" {
+			if kind == "refresh" || kind == "refresh-bad" {
+				switch m.Params.ConfigID {
+				case "model":
+					if m.Params.Value != "new" || stage != 0 {
+						os.Exit(7)
+					}
+					stage = 1
+				case "effort":
+					if m.Params.Value != "high" || stage != 1 {
+						os.Exit(7)
+					}
+					stage = 2
+				case "mode-final":
+					if m.Params.Value != "workspace-write" || stage != 2 {
+						os.Exit(7)
+					}
+					mode = m.Params.Value
+				default:
+					os.Exit(7)
+				}
+			} else {
+				mode = m.Params.Value
+			}
+			if kind == "drift" || kind == "refresh-bad" {
 				mode = "read-only"
 			}
 			fmt.Printf(`{"jsonrpc":"2.0","id":%d,"result":{"configOptions":%s}}`+"\n", m.ID, option())
 		case "session/prompt":
+			if marker := os.Getenv("ACP_PROMPT_MARKER"); marker != "" {
+				_ = os.WriteFile(marker, []byte("prompt"), 0600)
+			}
 			fmt.Printf(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s%d","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"{}"}}}}`+"\n", n)
 			fmt.Printf(`{"jsonrpc":"2.0","id":%d,"result":{"stopReason":"end_turn"}}`+"\n", m.ID)
 		case "session/close":
@@ -119,6 +158,34 @@ func TestSliceLifecycle(t *testing.T) {
 				if i > 0 && tm.LaunchInitialize >= time.Second {
 					t.Fatal("open charged twice")
 				}
+			}
+		})
+	}
+}
+
+func TestRefreshedOptionsValidateFinalEffectiveMode(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := workspaceTempDir(t)
+	for _, kind := range []string{"refresh", "refresh-bad"} {
+		t.Run(kind, func(t *testing.T) {
+			marker := filepath.Join(dir, kind)
+			req := Request{Command: []string{"env", "ACP_SLICE=" + kind, "ACP_PROMPT_MARKER=" + marker, exe, "-test.run=^TestSliceFake$"}, Workspace: dir, Model: "new", ReasoningEffort: "high", Mode: "workspace-write"}
+			c, err := Open(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			result, err := c.Run(context.Background(), req)
+			_, statErr := os.Stat(marker)
+			if kind == "refresh" {
+				if err != nil || !result.PromptSent || statErr != nil {
+					t.Fatalf("result=%+v err=%v marker=%v", result, err, statErr)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "mode") || result.PromptSent || !os.IsNotExist(statErr) {
+				t.Fatalf("result=%+v err=%v marker=%v", result, err, statErr)
 			}
 		})
 	}

@@ -90,12 +90,10 @@ func TestFakeAgent(t *testing.T) {
 				continue
 			}
 			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"exec-1","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"exec-1"}]}}}`)
-			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":[{"type":"text","text":"ignored"}]}}}`)
 			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":[{"type":"text","text":"ignored"}]}}}`)
 			if mode == "prose" {
 				notify("s", "agent_message_chunk", "I reviewed the request.\n\n")
 			}
-			notify("other", "agent_message_chunk", "wrong")
 			notify("s", "agent_thought_chunk", "wrong")
 			if mode == "bad" {
 				notify("s", "agent_message_chunk", `{"ok":`)
@@ -112,7 +110,7 @@ func TestFakeAgent(t *testing.T) {
 	os.Exit(0)
 }
 
-func TestRun(t *testing.T) {
+func TestSessionRequestsAndDiagnostics(t *testing.T) {
 	base := filepath.Join("..", "..", "..", "..", "tmp")
 	if err := os.MkdirAll(base, 0700); err != nil {
 		t.Fatal(err)
@@ -143,7 +141,15 @@ func TestRun(t *testing.T) {
 			}
 			defer cancel()
 			var timing Timing
-			r, e := Run(ctx, Request{OnTiming: func(t Timing) { timing = t }, Command: []string{"env", "ACP_FAKE=yes", "ACP_MODE=" + tc.mode, exe, "-test.run=^TestFakeAgent$"}, Workspace: dir, Instructions: "trusted instruction", Schema: "{}", Content: "goal", Model: tc.model, ReasoningEffort: tc.effort, Stdout: &out, Stderr: &stderr, Diagnostics: &diagnostics})
+			req := Request{OnTiming: func(t Timing) { timing = t }, Command: []string{"env", "ACP_FAKE=yes", "ACP_MODE=" + tc.mode, exe, "-test.run=^TestFakeAgent$"}, Workspace: dir, Instructions: "trusted instruction", Schema: "{}", Content: "goal", Model: tc.model, ReasoningEffort: tc.effort, Stdout: &out, Stderr: &stderr, Diagnostics: &diagnostics}
+			c, e := Open(req)
+			if e != nil {
+				t.Fatal(e)
+			}
+			r, e := c.Run(ctx, req)
+			if closeErr := c.Close(); closeErr != nil && e == nil {
+				e = closeErr
+			}
 			if timing.Processes != 1 || timing.Sessions != 1 || timing.LaunchInitialize <= 0 || timing.SessionCreation <= 0 || timing.SessionConfiguration <= 0 {
 				t.Fatalf("missing setup timing: %+v", timing)
 			}
@@ -208,4 +214,22 @@ func TestExtractResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+// workspaceTempDir keeps test fixtures inside the repository workspace.
+func workspaceTempDir(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs("../../../../tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(root, "acp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
 }

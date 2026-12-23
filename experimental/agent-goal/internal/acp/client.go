@@ -138,8 +138,7 @@ type Connection struct {
 	lines                         chan []byte
 	readErr                       chan error
 	closeTransport                func() error
-	outlog, errlog                *bounded
-	cold                          bool
+	errlog                        *bounded
 	id, sessions                  int
 	initialized, supports, closed bool
 	closeSupported                bool
@@ -149,9 +148,7 @@ type Connection struct {
 
 // Open starts a launcher; initialize is charged to the first attempt.
 // Stderr is process-wide. Shared Run calls log attributable frames to their own Stdout.
-func Open(req Request) (*Connection, error) { return open(req, false) }
-
-func open(req Request, cold bool) (*Connection, error) {
+func Open(req Request) (*Connection, error) {
 	started := time.Now()
 	if len(req.Command) == 0 || req.Command[0] == "" || !filepath.IsAbs(req.Workspace) {
 		return nil, errors.New("ACP requires a command and absolute workspace")
@@ -178,7 +175,6 @@ func open(req Request, cold bool) (*Connection, error) {
 		return nil, e
 	}
 
-	outlog := &bounded{w: req.Stdout, max: limit}
 	errlog := &bounded{w: req.Stderr, max: limit}
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -189,11 +185,7 @@ func open(req Request, cold bool) (*Connection, error) {
 	readErr := make(chan error, 1)
 	go func() {
 		defer close(readerDone)
-		var source io.Reader = stdout
-		if cold {
-			source = io.TeeReader(stdout, outlog)
-		}
-		s := bufio.NewScanner(source)
+		s := bufio.NewScanner(stdout)
 		s.Split(func(data []byte, atEOF bool) (int, []byte, error) {
 			if i := bytes.IndexByte(data, '\n'); i >= 0 {
 				return i + 1, data[:i+1], nil
@@ -280,7 +272,7 @@ func open(req Request, cold bool) (*Connection, error) {
 		}
 		return drainErr
 	}
-	return &Connection{stdin: stdin, lines: lines, readErr: readErr, closeTransport: closeTransport, outlog: outlog, errlog: errlog, openDuration: time.Since(started), cold: cold}, nil
+	return &Connection{stdin: stdin, lines: lines, readErr: readErr, closeTransport: closeTransport, errlog: errlog, openDuration: time.Since(started)}, nil
 }
 
 // Available reports whether a fresh session can be started on this connection.
@@ -301,25 +293,9 @@ func (c *Connection) Close() error {
 	return nil
 }
 
-// Run starts one launcher for one attempt and preserves the original API.
-func Run(ctx context.Context, req Request) (Result, error) {
-	started := time.Now()
-	c, err := open(req, true)
-	if err != nil {
-		if req.OnTiming != nil {
-			req.OnTiming(Timing{Stage: "launch_initialize", LaunchInitialize: time.Since(started)})
-		}
-		return Result{}, err
-	}
-	c.openDuration = time.Since(started)
-	return c.run(ctx, req, time.Now())
-}
-
 // Run executes one fresh session. Any error makes the connection unusable.
-func (c *Connection) Run(ctx context.Context, req Request) (Result, error) {
-	return c.run(ctx, req, time.Now())
-}
-func (c *Connection) run(ctx context.Context, req Request, started time.Time) (res Result, err error) {
+func (c *Connection) Run(ctx context.Context, req Request) (res Result, err error) {
+	started := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed || (!c.closeSupported && c.sessions >= 2) {
@@ -332,13 +308,10 @@ func (c *Connection) run(ctx context.Context, req Request, started time.Time) (r
 		}
 	}()
 	stdin, lines, readErr := c.stdin, c.lines, c.readErr
-	outlog, errlog := c.outlog, c.errlog
-	if !c.cold {
-		outlog = &bounded{w: req.Stdout, max: limit}
-	}
+	outlog, errlog := &bounded{w: req.Stdout, max: limit}, c.errlog
 	diaglog := &bounded{w: req.Diagnostics, max: limit}
 	defer func() {
-		if err != nil || c.cold {
+		if err != nil {
 			c.closed = true
 			closeErr := c.closeTransport()
 			err = errors.Join(err, closeErr)
@@ -481,26 +454,24 @@ func (c *Connection) run(ctx context.Context, req Request, started time.Time) (r
 				}
 				// Responses belong to the outstanding request. Session-bearing messages
 				// belong only to the active session; untagged messages are isolated.
-				if !c.cold {
-					if f.Method == "" {
-						var responseID int
-						if json.Unmarshal(f.ID, &responseID) != nil || responseID != current {
-							return nil, errors.New("unexpected ACP response id")
+				if f.Method == "" {
+					var responseID int
+					if json.Unmarshal(f.ID, &responseID) != nil || responseID != current {
+						return nil, errors.New("unexpected ACP response id")
+					}
+					_, _ = outlog.Write(line)
+				} else {
+					var tag struct {
+						Session string `json:"sessionId"`
+					}
+					if len(f.Params) > 0 {
+						_ = json.Unmarshal(f.Params, &tag)
+					}
+					if tag.Session != "" {
+						if tag.Session != session {
+							return nil, errors.New("ACP frame for inactive session")
 						}
 						_, _ = outlog.Write(line)
-					} else {
-						var tag struct {
-							Session string `json:"sessionId"`
-						}
-						if len(f.Params) > 0 {
-							_ = json.Unmarshal(f.Params, &tag)
-						}
-						if tag.Session != "" {
-							if tag.Session != session {
-								return nil, errors.New("ACP frame for inactive session")
-							}
-							_, _ = outlog.Write(line)
-						}
 					}
 				}
 				if f.Method != "" && len(f.ID) > 0 {
