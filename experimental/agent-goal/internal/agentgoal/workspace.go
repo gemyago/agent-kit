@@ -18,7 +18,13 @@ import (
 	"github.com/gemyago/agent-kit/experimental/agent-goal/internal/acp"
 )
 
-const draftConfig = "{\n  \"agent\": {\"acp\": []},\n  \"planner\": {},\n  \"worker\": {},\n  \"guard\": {}\n}\n"
+const draftConfig = `{
+  "agent": {"acp": ["codex-acp"]},
+  "planner": {"mode": "read-only", "model": "", "reasoning_effort": "", "timeout_seconds": 900},
+  "worker": {"mode": "workspace-write", "model": "", "reasoning_effort": "", "timeout_seconds": 900},
+  "guard": {"mode": "read-only", "model": "", "reasoning_effort": "", "timeout_seconds": 900}
+}
+`
 
 func setupWorkspace(root string) error {
 	store, err := initStore(root)
@@ -32,14 +38,7 @@ func setupWorkspace(root string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	data, err := os.ReadFile(filepath.Join(root, "agent-goal.json"))
-	action := "copied existing config"
-	if os.IsNotExist(err) {
-		data = []byte(draftConfig)
-		action = "created draft config"
-	} else if err != nil {
-		return err
-	}
+	data := []byte(draftConfig)
 	// Publish a fully written file with an exclusive hard link; concurrent setup
 	// calls cannot replace a winner or expose a partially written configuration.
 	scratch := filepath.Join(root, "tmp")
@@ -67,18 +66,16 @@ func setupWorkspace(root string) error {
 		}
 		return err
 	}
-	fmt.Println(action+":", target)
-	if action == "created draft config" {
-		fmt.Println("Review the launcher and role settings in skills/gak-agent-goal/references/configuration.md, then run agent-goal check.")
-	}
+	fmt.Println("created draft config:", target)
+	fmt.Println("Review the launcher and role settings in skills/gak-agent-goal/references/configuration.md, then run agent-goal check.")
 	return nil
 }
 
-func loadConfig(root string) (config, bool, error) {
+func loadConfig(root string) (config, error) {
 	var cfg config
 	path := filepath.Join(root, ".agent-goal", "agent-goal.json")
-	fail := func(err error) (config, bool, error) {
-		return cfg, false, fmt.Errorf("config %s: %w; run agent-goal setup --workspace %s and review the launcher and role settings in skills/gak-agent-goal/references/configuration.md", path, err, root)
+	fail := func(err error) (config, error) {
+		return cfg, fmt.Errorf("config %s: %w; run agent-goal setup --workspace %s and review the launcher and role settings in skills/gak-agent-goal/references/configuration.md", path, err, root)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -93,11 +90,19 @@ func loadConfig(root string) (config, bool, error) {
 		if !ok || len(bytes.TrimSpace(v)) == 0 || bytes.TrimSpace(v)[0] != '{' {
 			return fail(fmt.Errorf("missing or incomplete %s role", role))
 		}
+		var roleFields map[string]json.RawMessage
+		if err = json.Unmarshal(v, &roleFields); err != nil {
+			return fail(err)
+		}
+		for key := range roleFields {
+			if strings.EqualFold(key, "command") || strings.EqualFold(key, "adapter") {
+				return fail(fmt.Errorf("%s: role-level %s is unsupported; use agent.acp", role, key))
+			}
+		}
 	}
 	if err = json.Unmarshal(b, &cfg); err != nil {
 		return fail(err)
 	}
-	shared := cfg.Agent.ACP != nil
 	resolve := func(command []string) error {
 		if len(command) == 0 || strings.TrimSpace(command[0]) == "" {
 			return errors.New("missing or incomplete ACP command")
@@ -112,32 +117,23 @@ func loadConfig(root string) (config, bool, error) {
 		command[0] = path
 		return nil
 	}
-	if shared {
-		if err = resolve(cfg.Agent.ACP); err != nil {
-			return fail(err)
-		}
+	if err = resolve(cfg.Agent.ACP); err != nil {
+		return fail(err)
 	}
 	for _, item := range []struct {
 		name string
 		c    *roleConfig
 	}{{"planner", &cfg.Planner}, {"worker", &cfg.Worker}, {"guard", &cfg.Guard}} {
 		c := item.c
-		if c.Timeout < 0 || (c.Adapter != "" && c.Adapter != "acp") {
-			return fail(fmt.Errorf("%s: invalid timeout or adapter", item.name))
-		}
-		if shared {
-			if c.Command != nil || c.Adapter != "" {
-				return fail(fmt.Errorf("%s: ambiguous shared and role ACP configuration", item.name))
-			}
-		} else if err = resolve(c.Command); err != nil {
-			return fail(fmt.Errorf("%s: %w", item.name, err))
+		if c.Timeout < 0 {
+			return fail(fmt.Errorf("%s: invalid timeout", item.name))
 		}
 	}
-	return cfg, shared, nil
+	return cfg, nil
 }
 
 func checkWorkspace(root string) (resultErr error) {
-	cfg, shared, err := loadConfig(root)
+	cfg, err := loadConfig(root)
 	if err != nil {
 		return fmt.Errorf("check config: %w", err)
 	}
@@ -162,21 +158,18 @@ func checkWorkspace(root string) (resultErr error) {
 		}
 		lastRole = item.name
 		stage := "launch_initialize"
-		req := acp.Request{Command: item.c.Command, Workspace: root, Instructions: "Do not use tools. Reply with exactly the requested JSON object.", Schema: `{"type":"object","properties":{"reply":{"const":"ok"}},"required":["reply"],"additionalProperties":false}`, Content: `Reply with {"reply":"ok"}. Do not use tools.`, Model: item.c.Model, ReasoningEffort: item.c.ReasoningEffort, Mode: item.c.Mode, Stdout: io.Discard, Stderr: io.Discard, Diagnostics: io.Discard, OnTiming: func(t acp.Timing) { stage = t.Stage }}
+		req := acp.Request{Workspace: root, Instructions: "Do not use tools. Reply with exactly the requested JSON object.", Schema: `{"type":"object","properties":{"reply":{"const":"ok"}},"required":["reply"],"additionalProperties":false}`, Content: `Reply with {"reply":"ok"}. Do not use tools.`, Model: item.c.Model, ReasoningEffort: item.c.ReasoningEffort, Mode: item.c.Mode, Stdout: io.Discard, Stderr: io.Discard, Diagnostics: io.Discard, OnTiming: func(t acp.Timing) { stage = t.Stage }}
 		var result acp.Result
-		if shared {
-			if conn != nil && !conn.Available() {
-				err = conn.Close()
-				conn = nil
-			}
-			if err == nil && conn == nil {
-				conn, err = acp.Open(acp.Request{Command: cfg.Agent.ACP, Workspace: root, Stdout: io.Discard, Stderr: io.Discard, Diagnostics: io.Discard})
-			}
-			if err == nil {
-				result, err = conn.Run(ctx, req)
-			}
-		} else {
-			result, err = acp.Run(ctx, req)
+		if conn != nil && !conn.Available() {
+			err = conn.Close()
+			conn = nil
+		}
+		if err == nil && conn == nil {
+			conn, err = acp.Open(acp.Request{Command: cfg.Agent.ACP, Workspace: root, Stdout: io.Discard, Stderr: io.Discard, Diagnostics: io.Discard, OnLauncherStart: launcherStart})
+		}
+		if err == nil {
+			req.OnLauncherReady = launcherReady
+			result, err = conn.Run(ctx, req)
 		}
 		stop()
 		if err != nil {

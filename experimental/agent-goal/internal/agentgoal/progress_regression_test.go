@@ -50,8 +50,13 @@ for line in sys.stdin:
  m=json.loads(line); method=m.get('method'); i=m.get('id')
  if method=='initialize':
   gate('setup'); r={'protocolVersion':1,'agentCapabilities':{}}
- elif method=='session/new': r={'sessionId':'s','configOptions':[]}
+ elif method=='session/new':
+  n=globals().get('n',0)+1; r={'sessionId':str(n),'configOptions':[]}
  elif method=='session/prompt':
+  if n==2:
+   value={'outcome':'verified','summary':'verified','assignment':'','evidence':'checked','reason':'','artifacts':[]}
+   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':str(n),'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':json.dumps(value)}}}}),flush=True)
+   print(json.dumps({'jsonrpc':'2.0','id':i,'result':{'stopReason':'end_turn'}}),flush=True); continue
   gate('prompt')
   if mode=='permission':
    print(json.dumps({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{}}),flush=True)
@@ -60,7 +65,7 @@ for line in sys.stdin:
   if mode!='success': r={'stopReason':'cancelled'}
   else:
    value={'outcome':'complete','summary':'ready','assignment':'','evidence':'checked','reason':'','artifacts':[]}
-   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':json.dumps(value)}}}}),flush=True)
+   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':str(n),'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':json.dumps(value)}}}}),flush=True)
    r={'stopReason':'end_turn'}
  else: continue
  print(json.dumps({'jsonrpc':'2.0','id':i,'result':r}),flush=True)
@@ -71,9 +76,9 @@ for line in sys.stdin:
 			}
 			goal := filepath.Join(dir, "goal.md")
 			os.WriteFile(goal, []byte("goal"), 0600)
-			cfg := config{Planner: roleConfig{Command: []string{"python3", path, mode, dir}}, Worker: roleConfig{Command: []string{"/bin/sh", "-c", "exit 1"}}, Guard: roleConfig{Command: []string{"/bin/sh", "-c", `echo '{"outcome":"verified","summary":"verified","evidence":"checked"}'`}}}
+			cfg := map[string]interface{}{"agent": map[string]interface{}{"acp": []string{"python3", path, mode, dir}}, "planner": map[string]interface{}{}, "worker": map[string]interface{}{}, "guard": map[string]interface{}{}}
 			b, _ := json.Marshal(cfg)
-			os.WriteFile(configPath(dir), fakeConfig(t, dir, b), 0600)
+			os.WriteFile(configPath(dir), b, 0600)
 			if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
 				t.Fatal(err)
 			}

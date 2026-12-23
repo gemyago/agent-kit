@@ -342,7 +342,7 @@ func Run(args []string) (runErr error) {
 	if s.Phase == "paused" {
 		s.Phase = "planner"
 	}
-	cfg, shared, e := loadConfig(root)
+	cfg, e := loadConfig(root)
 	if e != nil {
 		return e
 	}
@@ -361,7 +361,13 @@ func Run(args []string) (runErr error) {
 	}()
 	openShared := func() error {
 		if connection != nil {
-			return nil
+			if connection.Available() {
+				return nil
+			}
+			if err := connection.Close(); err != nil {
+				return err
+			}
+			connection = nil
 		}
 		for _, name := range []string{"stdout", "stderr", "diagnostics"} {
 			f, err := os.CreateTemp(dir, "acp-"+name+"-*.log")
@@ -371,7 +377,7 @@ func Run(args []string) (runErr error) {
 			connectionLogs = append(connectionLogs, f)
 		}
 		var err error
-		connection, err = acp.Open(acp.Request{Command: cfg.Agent.ACP, Workspace: root, Stdout: connectionLogs[0], Stderr: connectionLogs[1], Diagnostics: connectionLogs[2], OnLauncherStart: launcherStart})
+		connection, err = acp.Open(acp.Request{Command: cfg.Agent.ACP, Workspace: root, Stdout: connectionLogs[len(connectionLogs)-3], Stderr: connectionLogs[len(connectionLogs)-2], Diagnostics: connectionLogs[len(connectionLogs)-1], OnLauncherStart: launcherStart})
 		return err
 	}
 
@@ -423,7 +429,7 @@ func Run(args []string) (runErr error) {
 		if e = os.WriteFile(flight.Prefix+"request.json", rb, 0600); e != nil {
 			return e
 		}
-		out, _, _, startedCmd, callErr := invokeAttemptShared(root, c, rb, flight.Prefix, &connection, shared, openShared, func() error {
+		out, _, _, startedCmd, callErr := invokeAttemptShared(root, c, rb, flight.Prefix, &connection, openShared, func() error {
 			flight.PrePrompt = false
 			if err := save(statePath, s); err != nil {
 				return err
@@ -519,6 +525,9 @@ func Run(args []string) (runErr error) {
 	}
 }
 func launcherStart() { fmt.Fprintln(os.Stderr, "starting ACP launcher") }
+func launcherReady(d time.Duration) {
+	fmt.Fprintf(os.Stderr, "ACP launcher ready (%s)\n", humanDuration(d))
+}
 
 func humanDuration(d time.Duration) string {
 	if d < time.Second {
@@ -571,16 +580,7 @@ func outputSchema(role string) ([]byte, error) {
 	return json.Marshal(map[string]interface{}{"type": "object", "properties": properties, "required": []string{"outcome", "summary", "assignment", "evidence", "reason", "artifacts"}, "additionalProperties": false})
 }
 
-func invoke(root string, c roleConfig, input []byte) ([]byte, []byte, bool, error) {
-	out, _, stderr, sent, err := invokeAttempt(root, c, input, "", nil, nil)
-	return out, stderr, sent, err
-}
-
-func invokeAttempt(root string, c roleConfig, input []byte, prefix string, beforePrompt func() error, onTiming func(acp.Timing)) ([]byte, []byte, []byte, bool, error) {
-	return invokeAttemptShared(root, c, input, prefix, nil, false, nil, beforePrompt, onTiming)
-}
-
-func invokeAttemptShared(root string, c roleConfig, input []byte, prefix string, connection **acp.Connection, shared bool, openShared func() error, beforePrompt func() error, onTiming func(acp.Timing)) ([]byte, []byte, []byte, bool, error) {
+func invokeAttemptShared(root string, c roleConfig, input []byte, prefix string, connection **acp.Connection, openShared func() error, beforePrompt func() error, onTiming func(acp.Timing)) ([]byte, []byte, []byte, bool, error) {
 	{
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -620,7 +620,7 @@ func invokeAttemptShared(root string, c roleConfig, input []byte, prefix string,
 			}()
 			stdoutWriter, stderrWriter, diagWriter = files[0], files[1], files[2]
 		}
-		request := acp.Request{Command: c.Command, Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Mode: c.Mode, Stdout: stdoutWriter, Stderr: stderrWriter, Diagnostics: diagWriter, BeforePrompt: beforePrompt, OnTiming: func(t acp.Timing) {
+		request := acp.Request{Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Mode: c.Mode, Stdout: stdoutWriter, Stderr: stderrWriter, Diagnostics: diagWriter, BeforePrompt: beforePrompt, OnTiming: func(t acp.Timing) {
 			if prefix != "" {
 				b, _ := json.Marshal(t)
 				fmt.Fprintf(diagWriter, "ACP timing: %s\n", b)
@@ -635,7 +635,7 @@ func invokeAttemptShared(root string, c roleConfig, input []byte, prefix string,
 			}
 			_ = json.Unmarshal(input, &progress)
 			request.OnLauncherStart = launcherStart
-			request.OnLauncherReady = func(d time.Duration) { fmt.Fprintf(os.Stderr, "ACP launcher ready (%s)\n", humanDuration(d)) }
+			request.OnLauncherReady = launcherReady
 			request.OnSessionOpen = func() { fmt.Fprintf(os.Stderr, "round %d %s: opening ACP session\n", progress.Round, req.Role) }
 			request.OnSessionReady = func(d time.Duration) {
 				fmt.Fprintf(os.Stderr, "round %d %s: waiting for result (session setup %s)\n", progress.Round, req.Role, humanDuration(d))
@@ -643,12 +643,8 @@ func invokeAttemptShared(root string, c roleConfig, input []byte, prefix string,
 		}
 
 		var result acp.Result
-		if shared {
-			if err = openShared(); err == nil {
-				result, err = (*connection).Run(ctx, request)
-			}
-		} else {
-			result, err = acp.Run(ctx, request)
+		if err = openShared(); err == nil {
+			result, err = (*connection).Run(ctx, request)
 		}
 		return result.JSON, raw.Bytes(), stderr.Bytes(), result.PromptSent, err
 	}

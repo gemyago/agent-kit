@@ -25,7 +25,6 @@ func TestExitHookAndProgress(t *testing.T) {
 		fail   bool
 	}{
 		{"complete-shared", true, "complete", true, "complete", false},
-		{"complete-cold", false, "complete", true, "complete", false},
 		{"pause", true, "pause", true, "paused", false},
 		{"early", true, "early", true, "failed", true},
 		{"late-close", true, "late", true, "failed", true},

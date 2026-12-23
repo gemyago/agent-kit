@@ -37,12 +37,10 @@ type goalState struct {
 }
 
 type roleConfig struct {
-	Command         []string `json:"command"`
-	Mode            string   `json:"mode"`
-	Adapter         string   `json:"adapter"`
-	Model           string   `json:"model"`
-	ReasoningEffort string   `json:"reasoning_effort"`
-	Timeout         int      `json:"timeout_seconds"`
+	Mode            string `json:"mode"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoning_effort"`
+	Timeout         int    `json:"timeout_seconds"`
 }
 
 type config struct {

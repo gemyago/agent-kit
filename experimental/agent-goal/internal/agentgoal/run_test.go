@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gemyago/agent-kit/experimental/agent-goal/internal/acp"
 )
 
 func configPath(dir string) string {
@@ -282,8 +284,13 @@ func TestACPWorkerFailuresAndLogs(t *testing.T) {
 for line in sys.stdin:
  m=json.loads(line); method=m.get('method'); i=m.get('id')
  if method=='initialize': r={'protocolVersion':1,'agentCapabilities':{}}
- elif method=='session/new': r={'sessionId':'s','configOptions':[]}
+ elif method=='session/new':
+  n=globals().get('n',0)+1; r={'sessionId':str(n),'configOptions':[]}
  elif method=='session/prompt':
+  if n==1:
+   v={'outcome':'work','summary':'task','assignment':'edit','evidence':'','reason':'','artifacts':[]}
+   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':str(n),'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':json.dumps(v)}}}}),flush=True); r={'stopReason':'end_turn'}
+   print(json.dumps({'jsonrpc':'2.0','id':i,'result':r}),flush=True); continue
   if sys.argv[1].startswith('cancel-'):
    if sys.argv[1]=='cancel-permission':
     print(json.dumps({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{}}),flush=True)
@@ -291,7 +298,7 @@ for line in sys.stdin:
     if reply.get('result',{}).get('outcome',{}).get('outcome')!='cancelled': sys.exit(7)
    print(json.dumps({'jsonrpc':'2.0','id':i,'result':{'stopReason':'cancelled'}}),flush=True)
    continue
-  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':sys.argv[1]}}}}),flush=True)
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':str(n),'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':sys.argv[1]}}}}),flush=True)
   r={'stopReason':'end_turn'}
  else: continue
  print(json.dumps({'jsonrpc':'2.0','id':i,'result':r}),flush=True)
@@ -302,9 +309,9 @@ for line in sys.stdin:
 			}
 			goal := filepath.Join(dir, "goal.md")
 			os.WriteFile(goal, []byte("goal"), 0600)
-			cfg := config{Planner: roleConfig{Command: []string{"/bin/sh", "-c", `echo '{"outcome":"work","summary":"task","assignment":"edit"}'`}}, Worker: roleConfig{Adapter: "acp", Command: []string{"python3", path, tc.response}, Model: tc.model}, Guard: roleConfig{Command: []string{"/bin/sh", "-c", "exit 1"}}}
+			cfg := map[string]interface{}{"agent": map[string]interface{}{"acp": []string{"python3", path, tc.response}}, "planner": map[string]interface{}{}, "worker": map[string]interface{}{"model": tc.model}, "guard": map[string]interface{}{}}
 			b, _ := json.Marshal(cfg)
-			os.WriteFile(configPath(dir), fakeConfig(t, dir, b), 0600)
+			os.WriteFile(configPath(dir), b, 0600)
 			if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
 				t.Fatal(err)
 			}
@@ -369,9 +376,29 @@ func TestACPStreamsLogsBeforeExit(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	prefix := filepath.Join(dir, "attempt-")
-	c := roleConfig{Adapter: "acp", Command: []string{"python3", "-c", `import sys,time; print('raw-stderr',file=sys.stderr,flush=True); print('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}',flush=True); time.sleep(5)`}, Timeout: 1}
+	command := []string{"python3", "-c", `import sys,time; print('raw-stderr',file=sys.stderr,flush=True); print('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}',flush=True); time.sleep(5)`}
+	c := roleConfig{Timeout: 1}
+	stream, err := os.Create(prefix + "stderr.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	var conn *acp.Connection
+	open := func() error {
+		var err error
+		conn, err = acp.Open(acp.Request{Command: command, Workspace: dir, Stderr: stream})
+		return err
+	}
 	done := make(chan struct{})
-	go func() { defer close(done); invokeAttempt(dir, c, []byte(`{"role":"worker"}`), prefix, nil, nil) }()
+	go func() {
+		defer close(done)
+		defer func() {
+			if conn != nil {
+				conn.Close()
+			}
+		}()
+		invokeAttemptShared(dir, c, []byte(`{"role":"worker"}`), prefix, &conn, open, nil, nil)
+	}()
 	deadline := time.Now().Add(800 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		out, _ := os.ReadFile(prefix + "stdout.log")
@@ -391,34 +418,45 @@ func fakeConfig(t *testing.T, dir string, data []byte) []byte {
 	t.Helper()
 	path := filepath.Join(dir, "fake-acp.py")
 	script := `import json,sys,subprocess
+commands=json.loads(sys.argv[1]); n=0
 for line in sys.stdin:
  m=json.loads(line); method=m.get('method'); i=m.get('id')
- if method=='initialize': r={'protocolVersion':1,'agentCapabilities':{}}
- elif method=='session/new': r={'sessionId':'s','configOptions':[]}
+ if method=='initialize': r={'protocolVersion':1,'agentCapabilities':{'sessionCapabilities':{'close':{}}}}
+ elif method=='session/new':
+  n+=1; r={'sessionId':str(n),'configOptions':[]}
  elif method=='session/prompt':
-  p=subprocess.run(sys.argv[1:],capture_output=True,text=True)
+  text=m['params']['prompt'][0]['text']; role=json.loads(text[text.rfind('\n\n')+2:])['role']
+  p=subprocess.run(commands[role],capture_output=True,text=True)
   if p.returncode: sys.exit(p.returncode)
   value=json.loads(p.stdout)
   for key in ('assignment','evidence','reason'): value.setdefault(key,'')
   if isinstance(value['assignment'],dict): value['assignment']=json.dumps(value['assignment'])
   value.setdefault('artifacts',[])
-  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':json.dumps(value)}}}}),flush=True)
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':str(n),'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':json.dumps(value)}}}}),flush=True)
   r={'stopReason':'end_turn'}
+ elif method=='session/close': r={}
  else: continue
  print(json.dumps({'jsonrpc':'2.0','id':i,'result':r}),flush=True)
 `
 	if err := os.WriteFile(path, []byte(script), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var c config
-	if err := json.Unmarshal(data, &c); err != nil {
+	var fixture struct {
+		Planner struct {
+			Command []string `json:"command"`
+		} `json:"planner"`
+		Worker struct {
+			Command []string `json:"command"`
+		} `json:"worker"`
+		Guard struct {
+			Command []string `json:"command"`
+		} `json:"guard"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	for _, role := range []*roleConfig{&c.Planner, &c.Worker, &c.Guard} {
-		if len(role.Command) > 0 && role.Command[0] == "/bin/sh" {
-			role.Command = append([]string{"python3", path}, role.Command...)
-		}
-	}
+	commands, _ := json.Marshal(map[string][]string{"planner": fixture.Planner.Command, "worker": fixture.Worker.Command, "guard": fixture.Guard.Command})
+	c := map[string]interface{}{"agent": map[string]interface{}{"acp": []string{"python3", path, string(commands)}}, "planner": map[string]interface{}{}, "worker": map[string]interface{}{}, "guard": map[string]interface{}{}}
 	b, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
