@@ -11,7 +11,7 @@ The binary embeds its role prompts. Configure ACP v1 launchers, authentication a
 
 ## Offline weather trial
 
-The [goal](docs/trial-goal.md) uses a fixed synthetic snapshot. From the repository root, create the snapshot and disposable workspace, then configure its three roles using the reference above:
+The [goal](docs/trial-goal.md) uses a fixed synthetic snapshot. From the repository root, create the snapshot and disposable workspace, then create `tmp/weather-trial/agent-goal.json` using the complete configuration reference above before running:
 
 ```sh
 mkdir -p tmp/weather-trial
@@ -27,13 +27,13 @@ This is synthetic data created for the Agent Goal trial, not a real forecast or 
 | Lisbon | 2026-07-15 | 30 | Synthetic Agent Goal trial snapshot |
 SNAPSHOT
 # Create tmp/weather-trial/agent-goal.json with authenticated launchers.
-tmp/agent-goal register weather "$PWD/experimental/agent-goal/docs/trial-goal.md" --workspace "$PWD/tmp/weather-trial"
-tmp/agent-goal run weather --workspace "$PWD/tmp/weather-trial" --rounds 1
-tmp/agent-goal status weather --workspace "$PWD/tmp/weather-trial"
-tmp/agent-goal journal weather --workspace "$PWD/tmp/weather-trial"
-tmp/agent-goal run weather --workspace "$PWD/tmp/weather-trial"
-tmp/agent-goal status weather --workspace "$PWD/tmp/weather-trial"
-tmp/agent-goal journal weather --workspace "$PWD/tmp/weather-trial"
+go -C experimental/agent-goal/ run . register weather "$PWD/experimental/agent-goal/docs/trial-goal.md" --workspace "$PWD/tmp/weather-trial"
+ go -C experimental/agent-goal/ run . run weather --workspace "$PWD/tmp/weather-trial" --rounds 1
+ go -C experimental/agent-goal/ run . status weather --workspace "$PWD/tmp/weather-trial"
+ go -C experimental/agent-goal/ run . journal weather --workspace "$PWD/tmp/weather-trial"
+ go -C experimental/agent-goal/ run . run weather --workspace "$PWD/tmp/weather-trial"
+ go -C experimental/agent-goal/ run . status weather --workspace "$PWD/tmp/weather-trial"
+ go -C experimental/agent-goal/ run . journal weather --workspace "$PWD/tmp/weather-trial"
 ```
 
-After the first run, inspect the Warsaw record, guard verdict and journal before resuming. After resuming, inspect each assignment and the final guard's comparison and ranking. The journal links to attempt logs under `.agent-goal/`; these may contain sensitive content. If a worker outcome is uncertain, inspect its effects and resume with `--reconcile 'what happened'`.
+The `--rounds 1` option demonstrates a pause and resume. After the first run, inspect the Warsaw record, guard verdict and journal before resuming. After resuming, inspect each assignment and the final guard's comparison and ranking. The journal links to attempt logs under `.agent-goal/`; these may contain sensitive content. If a worker outcome is uncertain, inspect its effects and resume with `--reconcile 'what happened'`.
