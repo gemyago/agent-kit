@@ -46,7 +46,7 @@ for line in sys.stdin:
 		t.Fatal(err)
 	}
 	cfg, _ := json.Marshal(map[string]interface{}{"agent": map[string]interface{}{"acp": []string{"python3", path}}, "planner": map[string]interface{}{}, "worker": map[string]interface{}{}, "guard": map[string]interface{}{}})
-	if err = os.WriteFile(filepath.Join(dir, "agent-goal.json"), cfg, 0600); err != nil {
+	if err = os.WriteFile(configPath(dir), cfg, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err = Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {

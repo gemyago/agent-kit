@@ -136,8 +136,29 @@ var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 
 // Run executes a CLI command.
 func Run(args []string) (runErr error) {
+	if len(args) == 0 {
+		return errors.New("usage: agent-goal setup|check [options] | register|run|status|journal ID [options]")
+	}
+	if args[0] == "setup" || args[0] == "check" {
+		fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+		ws := fs.String("workspace", "", "workspace")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return fmt.Errorf("%s takes no goal ID or positional arguments", args[0])
+		}
+		root, err := workspace(*ws)
+		if err != nil {
+			return err
+		}
+		if args[0] == "setup" {
+			return setupWorkspace(root)
+		}
+		return checkWorkspace(root)
+	}
 	if len(args) < 2 {
-		return errors.New("usage: agent-goal register|run|status|journal ID [options]")
+		return errors.New("goal ID required")
 	}
 	op, id := args[0], args[1]
 	if !validID.MatchString(id) {
@@ -300,46 +321,11 @@ func Run(args []string) (runErr error) {
 	if s.Phase == "paused" {
 		s.Phase = "planner"
 	}
-	b, e := os.ReadFile(filepath.Join(root, "agent-goal.json"))
+	cfg, shared, e := loadConfig(root)
 	if e != nil {
 		return e
 	}
-	var cfg config
-	if e = json.Unmarshal(b, &cfg); e != nil {
-		return e
-	}
-	shared := cfg.Agent.ACP != nil
-	resolve := func(command []string) error {
-		if len(command) == 0 || strings.TrimSpace(command[0]) == "" {
-			return errors.New("invalid ACP command")
-		}
-		if strings.Contains(command[0], "/") && !filepath.IsAbs(command[0]) {
-			command[0] = filepath.Join(root, command[0])
-		}
-		path, err := exec.LookPath(command[0])
-		if err != nil {
-			return fmt.Errorf("invalid command %q: %w", command[0], err)
-		}
-		command[0] = path
-		return nil
-	}
-	if shared {
-		if e = resolve(cfg.Agent.ACP); e != nil {
-			return e
-		}
-	}
-	for _, c := range []*roleConfig{&cfg.Planner, &cfg.Worker, &cfg.Guard} {
-		if c.Timeout < 0 || (c.Adapter != "" && c.Adapter != "acp") {
-			return errors.New("invalid role configuration: timeout or adapter")
-		}
-		if shared {
-			if c.Command != nil || c.Adapter != "" {
-				return errors.New("ambiguous shared and role ACP configuration")
-			}
-		} else if e = resolve(c.Command); e != nil {
-			return e
-		}
-	}
+
 	var connection *acp.Connection
 	var connectionLogs []*os.File
 	defer func() {

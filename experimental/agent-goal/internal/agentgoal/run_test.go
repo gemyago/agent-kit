@@ -9,6 +9,14 @@ import (
 	"time"
 )
 
+func configPath(dir string) string {
+	p := filepath.Join(dir, ".agent-goal")
+	if err := os.MkdirAll(p, 0700); err != nil {
+		panic(err)
+	}
+	return filepath.Join(p, "agent-goal.json")
+}
+
 func TestCompleteThroughGuard(t *testing.T) {
 	root, err := filepath.Abs("../../../../tmp")
 	if err != nil {
@@ -27,7 +35,7 @@ func TestCompleteThroughGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := `{"planner":{"command":["/bin/sh","-c","echo '{\"outcome\":\"complete\",\"summary\":\"ready\",\"evidence\":\"checked\",\"artifacts\":[\"input.md\"]}'"]},"worker":{"command":["/bin/sh","-c","exit 1"]},"guard":{"command":["/bin/sh","-c","echo '{\"outcome\":\"verified\",\"summary\":\"verified\",\"evidence\":\"inspected\"}'"]}}`
-	if err = os.WriteFile(filepath.Join(dir, "agent-goal.json"), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
+	if err = os.WriteFile(configPath(dir), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err = Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
@@ -61,7 +69,7 @@ func TestWorkerFailureRequiresReconciliationAcrossGoals(t *testing.T) {
 	goal := filepath.Join(dir, "goal.md")
 	os.WriteFile(goal, []byte("test"), 0600)
 	cfg := `{"planner":{"command":["/bin/sh","-c","echo '{\"outcome\":\"work\",\"summary\":\"task\",\"assignment\":{\"task\":\"edit\"}}'"]},"worker":{"command":["/bin/sh","-c","echo changed > changed; exit 1"]},"guard":{"command":["/bin/sh","-c","exit 1"]}}`
-	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
+	if err := os.WriteFile(configPath(dir), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"first", "second"} {
@@ -157,7 +165,7 @@ func TestRoundLimitResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := `{"planner":{"command":["/bin/sh","-c","if [ -f planned ]; then echo '{\"outcome\":\"complete\",\"summary\":\"done\",\"evidence\":\"checked\"}'; else touch planned; echo '{\"outcome\":\"work\",\"summary\":\"task\",\"assignment\":{\"task\":\"edit\"}}'; fi"]},"worker":{"command":["/bin/sh","-c","echo '{\"outcome\":\"reported\",\"summary\":\"changed and checked\"}'"]},"guard":{"command":["/bin/sh","-c","echo '{\"outcome\":\"verified\",\"summary\":\"checked\",\"evidence\":\"observed\"}'"]}}`
-	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
+	if err := os.WriteFile(configPath(dir), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
@@ -201,7 +209,7 @@ func TestPlannerRetryConsumesRoundLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := `{"planner":{"command":["/bin/sh","-c","if [ ! -f failed ]; then touch failed; exit 1; fi; echo '{\"outcome\":\"work\",\"summary\":\"task\",\"assignment\":{\"task\":\"edit\"}}'"]},"worker":{"command":["/bin/sh","-c","echo '{\"outcome\":\"reported\",\"summary\":\"done\"}'"]},"guard":{"command":["/bin/sh","-c","echo '{\"outcome\":\"verified\",\"summary\":\"checked\",\"evidence\":\"observed\"}'"]}}`
-	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
+	if err := os.WriteFile(configPath(dir), fakeConfig(t, dir, []byte(cfg)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
@@ -296,7 +304,7 @@ for line in sys.stdin:
 			os.WriteFile(goal, []byte("goal"), 0600)
 			cfg := config{Planner: roleConfig{Command: []string{"/bin/sh", "-c", `echo '{"outcome":"work","summary":"task","assignment":"edit"}'`}}, Worker: roleConfig{Adapter: "acp", Command: []string{"python3", path, tc.response}, Model: tc.model}, Guard: roleConfig{Command: []string{"/bin/sh", "-c", "exit 1"}}}
 			b, _ := json.Marshal(cfg)
-			os.WriteFile(filepath.Join(dir, "agent-goal.json"), fakeConfig(t, dir, b), 0600)
+			os.WriteFile(configPath(dir), fakeConfig(t, dir, b), 0600)
 			if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
 				t.Fatal(err)
 			}
@@ -473,7 +481,7 @@ func TestRemovedAdapterRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := `{"planner":{"adapter":"codex","command":["/bin/true"]},"worker":{"command":["/bin/true"]},"guard":{"command":["/bin/true"]}}`
-	if err := os.WriteFile(filepath.Join(dir, "agent-goal.json"), []byte(cfg), 0600); err != nil {
+	if err := os.WriteFile(configPath(dir), []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
@@ -516,7 +524,7 @@ for line in sys.stdin:
 		t.Fatal(err)
 	}
 	cfg, _ := json.Marshal(map[string]interface{}{"agent": map[string]interface{}{"acp": []string{"python3", path}}, "planner": map[string]interface{}{}, "worker": map[string]interface{}{}, "guard": map[string]interface{}{}})
-	if err = os.WriteFile(filepath.Join(dir, "agent-goal.json"), cfg, 0600); err != nil {
+	if err = os.WriteFile(configPath(dir), cfg, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err = Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {

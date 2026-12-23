@@ -276,6 +276,13 @@ func open(req Request, cold bool) (*Connection, error) {
 	return &Connection{stdin: stdin, lines: lines, readErr: readErr, closeTransport: closeTransport, outlog: outlog, errlog: errlog, openDuration: time.Since(started), cold: cold}, nil
 }
 
+// Available reports whether a fresh session can be started on this connection.
+func (c *Connection) Available() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && (c.closeSupported || c.sessions < 2)
+}
+
 // Close stops the launcher and releases its process group.
 func (c *Connection) Close() error {
 	c.mu.Lock()
@@ -669,21 +676,27 @@ func (c *Connection) run(ctx context.Context, req Request, started time.Time) (r
 			return res, fmt.Errorf("ACP %s %q was not applied", setting.category, setting.value)
 		}
 	}
-	if req.Mode != "" {
+	// A later setting can change an earlier selection. Verify all configured
+	// values against the final options before sending the prompt.
+	for _, setting := range []struct{ category, value string }{{"model", req.Model}, {"thought_level", req.ReasoningEffort}, {"mode", req.Mode}} {
+		if setting.value == "" {
+			continue
+		}
 		valid := false
 		for _, o := range opts {
-			if o.Category == "mode" && o.Type == "select" && o.Current == req.Mode {
+			if o.Category == setting.category && o.Type == "select" && o.Current == setting.value {
 				for _, v := range values(o.Options) {
-					if v == req.Mode {
+					if v == setting.value {
 						valid = true
 					}
 				}
 			}
 		}
 		if !valid {
-			return res, fmt.Errorf("ACP mode %q is not effective", req.Mode)
+			return res, fmt.Errorf("ACP %s %q is not effective", setting.category, setting.value)
 		}
 	}
+
 	content := req.Content
 	if !supports {
 		content = instructions + "\n\n" + content

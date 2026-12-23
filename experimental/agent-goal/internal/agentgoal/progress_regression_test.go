@@ -65,7 +65,7 @@ for line in sys.stdin:
 			os.WriteFile(goal, []byte("goal"), 0600)
 			cfg := config{Planner: roleConfig{Command: []string{"python3", path, mode, dir}}, Worker: roleConfig{Command: []string{"/bin/sh", "-c", "exit 1"}}, Guard: roleConfig{Command: []string{"/bin/sh", "-c", `echo '{"outcome":"verified","summary":"verified","evidence":"checked"}'`}}}
 			b, _ := json.Marshal(cfg)
-			os.WriteFile(filepath.Join(dir, "agent-goal.json"), fakeConfig(t, dir, b), 0600)
+			os.WriteFile(configPath(dir), fakeConfig(t, dir, b), 0600)
 			if err := Run([]string{"register", "test", goal, "--workspace", dir}); err != nil {
 				t.Fatal(err)
 			}
