@@ -50,21 +50,9 @@ Use `registered`, `running`, `paused`, and `complete` for goal status. Store the
 
 In v1, the guard checks after each bounded worker invocation. If that cadence proves too slow, add an opt-in checkpoint to the worker adapter. The worker finishes a safe unit and yields control so the CLI can run the same read-only guard, then sends the findings to the planner. Live inspection of a worker during an invocation can wait until there is a harness that exposes useful progress and supports reliable cancellation.
 
-## Harness integration
+## Launcher integration
 
-Read `agent-goal.json` from the workspace. It maps each role to an executable and argument array, with optional per-role timeouts. Any role can use a different harness or the same wrapper with a different argument. Resolve commands and validate settings on each `run`, then use that configuration for the whole invocation. Use the harness's existing authentication.
-
-```json
-{
-  "planner": { "command": ["./tools/agent-adapter", "planner"], "timeout_seconds": 300 },
-  "worker": { "command": ["./tools/agent-adapter", "worker"], "timeout_seconds": 1200 },
-  "guard": { "command": ["./tools/agent-adapter", "guard"], "timeout_seconds": 300 }
-}
-```
-
-- Start each configured command directly in the workspace with a fresh invocation. Send one versioned JSON request on stdin with the role, goal ID and text, workspace, round and attempt IDs, round directory and attempt filename prefix, journal path, recent summaries, and phase-specific context. The guard also receives its mode and the claims to inspect. Include the current assignment and report on resume. Keep large files out of the request and pass their paths.
-- Require one bounded JSON result on stdout and a zero exit status. Save stderr and raw stdout for inspection. Validate required fields, role-specific outcomes, and artifact paths before advancing. Resolve evidence references within the workspace and capture durable copies of essential check output in the attempt directory. A missing evidence file can support `needs_work` when documented as a finding.
-- Keep role instructions in the CLI and translation to harness-specific prompts, flags, and outputs in the adapter. Use read-only workspace access for planning and guarding where the harness supports it. The CLI owns state files. The worker edits the task workspace and may write evidence in the shared round directory using its assigned filename prefix.
+Each role uses an ACP v1 launcher over stdio. The runner sends role instructions and a generated response schema, validates the response, and stores logs and evidence. Configure authentication and permissions in the launcher; see the [configuration reference](../../../skills/gak-agent-goal/references/configuration.md). The worker edits the task workspace; planner and guard should have read-only access where the launcher supports it.
 
 ## Local state and journal
 
@@ -112,6 +100,6 @@ Design the first real goal around inspectable local work. For a future goal with
 1. **Goal records and CLI.** Add registration, status, journal, locking, and atomic state publication. Verify that restarting the CLI preserves the goal and its history. Run from a workspace subdirectory and confirm that the store appears at the root and stays out of `git status --untracked-files=all`.
 2. **Fixed loop with fake commands.** Implement the transition table, request and result types, and guard modes. Drive a goal through work, a guard finding, replanning, and final verification. Also test a goal whose criteria are already met. Use this same fixture to confirm a worker's output cannot directly complete a goal.
 3. **Recovery and logs.** Add timeouts, an explicit round limit, reconciliation, and attempt paths. Exercise interruption before and after each checkpoint, concurrent starts, malformed output, a failed state write, and a worker that edits a file before dying. Verify that committed worker work goes to the guard and uncertain worker work requires operator input.
-4. **Real adapter trial.** Configure Codex with the `luna` model for all three roles. In a disposable checkout under the repository's `tmp/`, register the [README skill-link checker goal](trial-goal.md). It breaks a real maintenance task into three independently verifiable assignments. Run with `--rounds 1`, inspect the first worker and guard records, then resume to completion. Confirm the journal shows the three assignments and a final guard verdict. The Codex command and model selection belong in the adapter configuration.
+4. **Real adapter trial.** Configure Codex with the `luna` model for all three roles. In a disposable checkout under the repository's `tmp/`, register the [weather report goal](trial-goal.md) and copy its fixed snapshot into the workspace. It has four independently verifiable assignments. Run with `--rounds 1`, inspect the first worker and guard records, then resume to completion. Confirm the journal shows the four assignments and a final guard verdict. The Codex command and model selection belong in the adapter configuration.
 
 The first release is ready when a fresh process can resume a registered goal, every role outcome is traceable from a short journal entry to its logs, an interrupted worker cannot replay silently, and final completion requires a supported guard verdict. From the repository root, run `go -C experimental/agent-goal test ./...` and the existing Python installation suite.
