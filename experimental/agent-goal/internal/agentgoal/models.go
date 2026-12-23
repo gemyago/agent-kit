@@ -38,6 +38,7 @@ type goalState struct {
 
 type roleConfig struct {
 	Command         []string `json:"command"`
+	Mode            string   `json:"mode"`
 	Adapter         string   `json:"adapter"`
 	Model           string   `json:"model"`
 	ReasoningEffort string   `json:"reasoning_effort"`
@@ -45,6 +46,9 @@ type roleConfig struct {
 }
 
 type config struct {
+	Agent struct {
+		ACP []string `json:"acp"`
+	} `json:"agent"`
 	Planner roleConfig `json:"planner"`
 	Worker  roleConfig `json:"worker"`
 	Guard   roleConfig `json:"guard"`

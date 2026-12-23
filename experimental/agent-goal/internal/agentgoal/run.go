@@ -135,7 +135,7 @@ func loadPrompts() map[string]string {
 var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 
 // Run executes a CLI command.
-func Run(args []string) error {
+func Run(args []string) (runErr error) {
 	if len(args) < 2 {
 		return errors.New("usage: agent-goal register|run|status|journal ID [options]")
 	}
@@ -308,22 +308,66 @@ func Run(args []string) error {
 	if e = json.Unmarshal(b, &cfg); e != nil {
 		return e
 	}
-	for _, c := range []*roleConfig{&cfg.Planner, &cfg.Worker, &cfg.Guard} {
-		if c.Timeout < 0 {
-			return errors.New("invalid role configuration")
+	shared := cfg.Agent.ACP != nil
+	resolve := func(command []string) error {
+		if len(command) == 0 || strings.TrimSpace(command[0]) == "" {
+			return errors.New("invalid ACP command")
 		}
-		if len(c.Command) == 0 || strings.TrimSpace(c.Command[0]) == "" || (c.Adapter != "" && c.Adapter != "acp") {
-			return errors.New("invalid role configuration: command must be an ACP launcher and adapter must be omitted or acp")
+		if strings.Contains(command[0], "/") && !filepath.IsAbs(command[0]) {
+			command[0] = filepath.Join(root, command[0])
 		}
-		if strings.Contains(c.Command[0], "/") && !filepath.IsAbs(c.Command[0]) {
-			c.Command[0] = filepath.Join(root, c.Command[0])
-		}
-		path, err := exec.LookPath(c.Command[0])
+		path, err := exec.LookPath(command[0])
 		if err != nil {
-			return fmt.Errorf("invalid command %q: %w", c.Command[0], err)
+			return fmt.Errorf("invalid command %q: %w", command[0], err)
 		}
-		c.Command[0] = path
+		command[0] = path
+		return nil
 	}
+	if shared {
+		if e = resolve(cfg.Agent.ACP); e != nil {
+			return e
+		}
+	}
+	for _, c := range []*roleConfig{&cfg.Planner, &cfg.Worker, &cfg.Guard} {
+		if c.Timeout < 0 || (c.Adapter != "" && c.Adapter != "acp") {
+			return errors.New("invalid role configuration: timeout or adapter")
+		}
+		if shared {
+			if c.Command != nil || c.Adapter != "" {
+				return errors.New("ambiguous shared and role ACP configuration")
+			}
+		} else if e = resolve(c.Command); e != nil {
+			return e
+		}
+	}
+	var connection *acp.Connection
+	var connectionLogs []*os.File
+	defer func() {
+		if connection != nil {
+			runErr = errors.Join(runErr, connection.Close())
+		}
+		for _, f := range connectionLogs {
+			if err := f.Close(); err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("ACP connection log close: %w", err))
+			}
+		}
+	}()
+	openShared := func() error {
+		if connection != nil {
+			return nil
+		}
+		for _, name := range []string{"stdout", "stderr", "diagnostics"} {
+			f, err := os.CreateTemp(dir, "acp-"+name+"-*.log")
+			if err != nil {
+				return err
+			}
+			connectionLogs = append(connectionLogs, f)
+		}
+		var err error
+		connection, err = acp.Open(acp.Request{Command: cfg.Agent.ACP, Workspace: root, Stdout: connectionLogs[0], Stderr: connectionLogs[1], Diagnostics: connectionLogs[2]})
+		return err
+	}
+
 	goal, e := os.ReadFile(filepath.Join(dir, "goal.md"))
 	if e != nil {
 		return e
@@ -373,7 +417,7 @@ func Run(args []string) error {
 			return e
 		}
 		fmt.Fprintf(os.Stderr, "round %d attempt %d %s: starting ACP setup\n", flight.Round, flight.Attempt, role)
-		out, _, _, startedCmd, callErr := invokeAttempt(root, c, rb, flight.Prefix, func() error {
+		out, _, _, startedCmd, callErr := invokeAttemptShared(root, c, rb, flight.Prefix, &connection, shared, openShared, func() error {
 			flight.PrePrompt = false
 			if err := save(statePath, s); err != nil {
 				return err
@@ -514,6 +558,10 @@ func invoke(root string, c roleConfig, input []byte) ([]byte, []byte, bool, erro
 }
 
 func invokeAttempt(root string, c roleConfig, input []byte, prefix string, beforePrompt func() error, onTiming func(acp.Timing)) ([]byte, []byte, []byte, bool, error) {
+	return invokeAttemptShared(root, c, input, prefix, nil, false, nil, beforePrompt, onTiming)
+}
+
+func invokeAttemptShared(root string, c roleConfig, input []byte, prefix string, connection **acp.Connection, shared bool, openShared func() error, beforePrompt func() error, onTiming func(acp.Timing)) ([]byte, []byte, []byte, bool, error) {
 	{
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -553,7 +601,7 @@ func invokeAttempt(root string, c roleConfig, input []byte, prefix string, befor
 			}()
 			stdoutWriter, stderrWriter, diagWriter = files[0], files[1], files[2]
 		}
-		result, err := acp.Run(ctx, acp.Request{Command: c.Command, Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Stdout: stdoutWriter, Stderr: stderrWriter, Diagnostics: diagWriter, BeforePrompt: beforePrompt, OnTiming: func(t acp.Timing) {
+		request := acp.Request{Command: c.Command, Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Mode: c.Mode, Stdout: stdoutWriter, Stderr: stderrWriter, Diagnostics: diagWriter, BeforePrompt: beforePrompt, OnTiming: func(t acp.Timing) {
 			if prefix != "" {
 				b, _ := json.Marshal(t)
 				fmt.Fprintf(diagWriter, "ACP timing: %s\n", b)
@@ -561,7 +609,15 @@ func invokeAttempt(root string, c roleConfig, input []byte, prefix string, befor
 			if onTiming != nil {
 				onTiming(t)
 			}
-		}})
+		}}
+		var result acp.Result
+		if shared {
+			if err = openShared(); err == nil {
+				result, err = (*connection).Run(ctx, request)
+			}
+		} else {
+			result, err = acp.Run(ctx, request)
+		}
 		return result.JSON, raw.Bytes(), stderr.Bytes(), result.PromptSent, err
 	}
 }

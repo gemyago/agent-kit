@@ -22,11 +22,11 @@ import (
 // Diagnostics receives separately bounded client-generated messages.
 // Instructions and Schema are trusted; Content is the user-turn context.
 type Request struct {
-	Command                                                          []string
-	Workspace, Instructions, Schema, Content, Model, ReasoningEffort string
-	Stdout, Stderr, Diagnostics                                      io.Writer
-	BeforePrompt                                                     func() error
-	OnTiming                                                         func(Timing)
+	Command                                                                []string
+	Workspace, Instructions, Schema, Content, Model, ReasoningEffort, Mode string
+	Stdout, Stderr, Diagnostics                                            io.Writer
+	BeforePrompt                                                           func() error
+	OnTiming                                                               func(Timing)
 }
 
 // Result contains a single JSON object and whether the prompt may have reached
@@ -44,6 +44,7 @@ type Timing struct {
 	SessionCreation      time.Duration `json:"session_creation_ns"`
 	SessionConfiguration time.Duration `json:"session_configuration_ns"`
 	Prompt               time.Duration `json:"prompt_ns"`
+	SessionClose         time.Duration `json:"session_close_ns"`
 	Processes            int           `json:"processes"`
 	Sessions             int           `json:"sessions"`
 }
@@ -111,59 +112,67 @@ func values(cs []choice) []string {
 	return out
 }
 
-// Run starts the configured command directly in Workspace and tears down its
-// process group before returning. Context controls the entire attempt.
-func Run(ctx context.Context, req Request) (res Result, err error) {
-	timing := Timing{Stage: "launch_initialize"}
-	stageStart := time.Now()
-	advance := func(next string) {
-		elapsed := time.Since(stageStart)
-		switch timing.Stage {
-		case "launch_initialize":
-			timing.LaunchInitialize = elapsed
-		case "session_creation":
-			timing.SessionCreation = elapsed
-		case "session_configuration":
-			timing.SessionConfiguration = elapsed
-		case "prompt":
-			timing.Prompt = elapsed
-		}
-		timing.Stage = next
-		stageStart = time.Now()
+type rpcError struct {
+	method string
+	raw    json.RawMessage
+}
+
+func (e *rpcError) Error() string { return fmt.Sprintf("ACP %s: %s", e.method, e.raw) }
+func (e *rpcError) unavailable() bool {
+	var v struct {
+		Code int `json:"code"`
 	}
-	defer func() {
-		if timing.Stage != "complete" {
-			advance(timing.Stage)
-		}
-		if req.OnTiming != nil {
-			req.OnTiming(timing)
-		}
-	}()
+	return json.Unmarshal(e.raw, &v) == nil && v.Code == -32601
+}
+
+// Connection owns one launcher. Attempts must be serial. A connection is
+// invalidated after any failed attempt and after two sessions: this conservative
+// fallback bounds retained sessions where session close is not advertised.
+type Connection struct {
+	mu                            sync.Mutex
+	stdin                         io.WriteCloser
+	lines                         chan []byte
+	readErr                       chan error
+	closeTransport                func() error
+	outlog, errlog                *bounded
+	cold                          bool
+	id, sessions                  int
+	initialized, supports, closed bool
+	closeSupported                bool
+	openDuration                  time.Duration
+	seen                          map[string]bool
+}
+
+// Open starts a launcher; initialize is charged to the first attempt.
+// Stderr is process-wide. Shared Run calls log attributable frames to their own Stdout.
+func Open(req Request) (*Connection, error) { return open(req, false) }
+
+func open(req Request, cold bool) (*Connection, error) {
+	started := time.Now()
 	if len(req.Command) == 0 || req.Command[0] == "" || !filepath.IsAbs(req.Workspace) {
-		return res, errors.New("ACP requires a command and absolute workspace")
+		return nil, errors.New("ACP requires a command and absolute workspace")
 	}
 	cmd := exec.Command(req.Command[0], req.Command[1:]...)
 	cmd.Dir = req.Workspace
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, e := cmd.StdinPipe()
 	if e != nil {
-		return res, e
+		return nil, e
 	}
 	stdout, e := cmd.StdoutPipe()
 	if e != nil {
-		return res, e
+		return nil, e
 	}
 	stderr, e := cmd.StderrPipe()
 	if e != nil {
-		return res, e
+		return nil, e
 	}
 	if e = cmd.Start(); e != nil {
-		return res, e
+		return nil, e
 	}
-	timing.Processes = 1
+
 	outlog := &bounded{w: req.Stdout, max: limit}
 	errlog := &bounded{w: req.Stderr, max: limit}
-	diaglog := &bounded{w: req.Diagnostics, max: limit}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() { defer wg.Done(); _, _ = io.Copy(errlog, stderr) }()
@@ -173,7 +182,20 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	readErr := make(chan error, 1)
 	go func() {
 		defer close(readerDone)
-		s := bufio.NewScanner(io.TeeReader(stdout, outlog))
+		var source io.Reader = stdout
+		if cold {
+			source = io.TeeReader(stdout, outlog)
+		}
+		s := bufio.NewScanner(source)
+		s.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+			if i := bytes.IndexByte(data, '\n'); i >= 0 {
+				return i + 1, data[:i+1], nil
+			}
+			if atEOF && len(data) > 0 {
+				return len(data), data, nil
+			}
+			return 0, nil, nil
+		})
 		s.Buffer(make([]byte, 4096), limit+1)
 		for s.Scan() {
 			b := append([]byte(nil), s.Bytes()...)
@@ -189,20 +211,167 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 		case <-readerStop:
 		}
 	}()
-	defer func() {
-		close(readerStop)
+	closeTransport := func() error {
+		// Drain while stopping the process so a full frame queue cannot block the reader.
+		var drainErr error
+		drained := make(chan struct{})
+		go func() {
+			defer close(drained)
+			for {
+				select {
+				case line := <-lines:
+					if line != nil {
+						drainErr = errors.New("unexpected ACP output during connection close")
+					}
+				case <-readerDone:
+					for {
+						select {
+						case line := <-lines:
+							if line != nil {
+								drainErr = errors.New("unexpected ACP output during connection close")
+							}
+						default:
+							return
+						}
+					}
+				}
+			}
+		}()
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = stdin.Close()
+		// Let pipe readers consume bytes already written before Wait closes its pipes.
+		stderrDone := make(chan struct{})
+		go func() { wg.Wait(); close(stderrDone) }()
+		pipesDone := make(chan struct{})
+		go func() { <-drained; <-stderrDone; close(pipesDone) }()
+		timedOut := false
+		select {
+		case <-pipesDone:
+		case <-time.After(250 * time.Millisecond):
+			timedOut = true
+		}
 		_ = cmd.Wait()
-		<-readerDone
-		wg.Wait()
+		<-pipesDone
+		if timedOut {
+			drainErr = errors.Join(drainErr, errors.New("ACP pipe drain timed out; output may be incomplete"))
+		}
+		close(readerStop)
+		errlog.mu.Lock()
+		defer errlog.mu.Unlock()
+		if errlog.exceeded {
+			drainErr = errors.Join(drainErr, errors.New("ACP diagnostic log exceeds limit"))
+		}
+		if errlog.err != nil {
+			drainErr = errors.Join(drainErr, errors.New("ACP log write failed"))
+		}
+		select {
+		case e := <-readErr:
+			if e != nil {
+				drainErr = errors.Join(drainErr, fmt.Errorf("ACP stream read: %w", e))
+			}
+		default:
+		}
+		return drainErr
+	}
+	return &Connection{stdin: stdin, lines: lines, readErr: readErr, closeTransport: closeTransport, outlog: outlog, errlog: errlog, openDuration: time.Since(started), cold: cold}, nil
+}
+
+// Close stops the launcher and releases its process group.
+func (c *Connection) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed {
+		c.closed = true
+		return c.closeTransport()
+	}
+	return nil
+}
+
+// Run starts one launcher for one attempt and preserves the original API.
+func Run(ctx context.Context, req Request) (Result, error) {
+	started := time.Now()
+	c, err := open(req, true)
+	if err != nil {
+		if req.OnTiming != nil {
+			req.OnTiming(Timing{Stage: "launch_initialize", LaunchInitialize: time.Since(started)})
+		}
+		return Result{}, err
+	}
+	c.openDuration = time.Since(started)
+	return c.run(ctx, req, time.Now())
+}
+
+// Run executes one fresh session. Any error makes the connection unusable.
+func (c *Connection) Run(ctx context.Context, req Request) (Result, error) {
+	return c.run(ctx, req, time.Now())
+}
+func (c *Connection) run(ctx context.Context, req Request, started time.Time) (res Result, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || (!c.closeSupported && c.sessions >= 2) {
+		return res, errors.New("ACP connection unusable or session limit reached")
+	}
+	defer func() {
+		if err != nil && !c.closed {
+			c.closed = true
+			_ = c.closeTransport()
+		}
+	}()
+	stdin, lines, readErr := c.stdin, c.lines, c.readErr
+	outlog, errlog := c.outlog, c.errlog
+	if !c.cold {
+		outlog = &bounded{w: req.Stdout, max: limit}
+	}
+	diaglog := &bounded{w: req.Diagnostics, max: limit}
+	defer func() {
+		if err != nil || c.cold {
+			c.closed = true
+			closeErr := c.closeTransport()
+			err = errors.Join(err, closeErr)
+		}
+		outlog.mu.Lock()
+		defer outlog.mu.Unlock()
+		errlog.mu.Lock()
+		defer errlog.mu.Unlock()
 		if err == nil && (outlog.exceeded || errlog.exceeded || diaglog.exceeded) {
 			err = errors.New("ACP diagnostic log exceeds limit")
 		}
 		if err == nil && (outlog.err != nil || errlog.err != nil || diaglog.err != nil) {
-			err = fmt.Errorf("ACP log write failed: stdout %v, stderr %v, diagnostics %v", outlog.err, errlog.err, diaglog.err)
+			err = errors.New("ACP log write failed")
 		}
 	}()
+	timing := Timing{Stage: "launch_initialize"}
+	stageStart := started
+	advance := func(next string) {
+		elapsed := time.Since(stageStart)
+		switch timing.Stage {
+		case "launch_initialize":
+			timing.LaunchInitialize = elapsed
+			timing.LaunchInitialize += c.openDuration
+			c.openDuration = 0
+		case "session_creation":
+			timing.SessionCreation = elapsed
+		case "session_configuration":
+			timing.SessionConfiguration = elapsed
+		case "prompt":
+			timing.Prompt = elapsed
+		case "session_close":
+			timing.SessionClose = elapsed
+		}
+		timing.Stage = next
+		stageStart = time.Now()
+	}
+	defer func() {
+		if timing.Stage != "complete" {
+			advance(timing.Stage)
+		}
+		if req.OnTiming != nil {
+			req.OnTiming(timing)
+		}
+	}()
+	if !c.initialized {
+		timing.Processes = 1
+	}
 	rawSend := func(v any) error {
 		b, e := json.Marshal(v)
 		if e != nil {
@@ -223,7 +392,7 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 		}
 	}
 
-	id := 0
+	id := c.id
 	session := ""
 	var text strings.Builder
 	var opts []option
@@ -232,6 +401,7 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	_ = request
 	request = func(method string, params any, prompt bool) (json.RawMessage, error) {
 		id++
+		c.id = id
 		current := id
 		if prompt {
 			if req.BeforePrompt != nil {
@@ -295,6 +465,30 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 						}
 					}
 				}
+				// Responses belong to the outstanding request. Session-bearing messages
+				// belong only to the active session; untagged messages are isolated.
+				if !c.cold {
+					if f.Method == "" {
+						var responseID int
+						if json.Unmarshal(f.ID, &responseID) != nil || responseID != current {
+							return nil, errors.New("unexpected ACP response id")
+						}
+						_, _ = outlog.Write(line)
+					} else {
+						var tag struct {
+							Session string `json:"sessionId"`
+						}
+						if len(f.Params) > 0 {
+							_ = json.Unmarshal(f.Params, &tag)
+						}
+						if tag.Session != "" {
+							if tag.Session != session {
+								return nil, errors.New("ACP frame for inactive session")
+							}
+							_, _ = outlog.Write(line)
+						}
+					}
+				}
 				if f.Method != "" && len(f.ID) > 0 {
 					var reply any
 					if f.Method == "session/request_permission" {
@@ -323,6 +517,9 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 					}
 					if p.Session == "" || p.Update.Kind == "" {
 						return nil, errors.New("invalid ACP session update")
+					}
+					if p.Session != session && c.seen[p.Session] {
+						return nil, errors.New("ACP update for inactive session")
 					}
 					if p.Session == session {
 						if p.Update.Kind == "config_option_update" {
@@ -360,7 +557,7 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 					return nil, errors.New("unexpected ACP response id")
 				}
 				if len(f.Error) > 0 && string(f.Error) != "null" {
-					return nil, fmt.Errorf("ACP %s: %s", method, f.Error)
+					return nil, &rpcError{method: method, raw: f.Error}
 				}
 				if len(f.Result) == 0 {
 					return nil, errors.New("missing ACP result")
@@ -369,27 +566,33 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 			}
 		}
 	}
-	initRaw, e := request("initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}, false)
-	if e != nil {
-		return res, e
-	}
-	var init struct {
-		Version      int `json:"protocolVersion"`
-		Capabilities struct {
-			Session struct {
-				SystemPrompt json.RawMessage `json:"systemPrompt"`
-			} `json:"sessionCapabilities"`
-		} `json:"agentCapabilities"`
-	}
-	if e = json.Unmarshal(initRaw, &init); e != nil {
-		return res, e
-	}
-	if init.Version != 1 {
-		return res, fmt.Errorf("unsupported ACP version %d", init.Version)
+	if !c.initialized {
+		initRaw, e := request("initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}, false)
+		if e != nil {
+			return res, e
+		}
+		var init struct {
+			Version      int `json:"protocolVersion"`
+			Capabilities struct {
+				Session struct {
+					SystemPrompt json.RawMessage `json:"systemPrompt"`
+					Close        json.RawMessage `json:"close"`
+				} `json:"sessionCapabilities"`
+			} `json:"agentCapabilities"`
+		}
+		if e = json.Unmarshal(initRaw, &init); e != nil {
+			return res, e
+		}
+		if init.Version != 1 {
+			return res, fmt.Errorf("unsupported ACP version %d", init.Version)
+		}
+		c.supports = len(init.Capabilities.Session.SystemPrompt) > 0 && string(init.Capabilities.Session.SystemPrompt) != "null" && string(init.Capabilities.Session.SystemPrompt) != "false"
+		c.closeSupported = len(init.Capabilities.Session.Close) > 0 && string(init.Capabilities.Session.Close) != "null" && string(init.Capabilities.Session.Close) != "false"
+		c.initialized = true
 	}
 	advance("session_creation")
 	instructions := req.Instructions + "\n\nReturn exactly one JSON object matching this schema, without Markdown:\n" + req.Schema
-	supports := len(init.Capabilities.Session.SystemPrompt) > 0 && string(init.Capabilities.Session.SystemPrompt) != "null" && string(init.Capabilities.Session.SystemPrompt) != "false"
+	supports := c.supports
 	newParams := map[string]any{"cwd": req.Workspace, "mcpServers": []any{}}
 	if supports {
 		newParams["systemPrompt"] = map[string]any{"mode": "append", "content": []any{map[string]any{"type": "text", "text": instructions}}}
@@ -410,9 +613,17 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	if session == "" {
 		return res, errors.New("ACP session missing ID")
 	}
+	if c.seen[session] {
+		return res, errors.New("ACP reused session ID")
+	}
+	if c.seen == nil {
+		c.seen = make(map[string]bool)
+	}
+	c.seen[session] = true
 	timing.Sessions = 1
+	c.sessions++
 	advance("session_configuration")
-	for _, setting := range []struct{ category, value string }{{"model", req.Model}, {"thought_level", req.ReasoningEffort}} {
+	for _, setting := range []struct{ category, value string }{{"model", req.Model}, {"thought_level", req.ReasoningEffort}, {"mode", req.Mode}} {
 		if setting.value == "" {
 			continue
 		}
@@ -458,6 +669,21 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 			return res, fmt.Errorf("ACP %s %q was not applied", setting.category, setting.value)
 		}
 	}
+	if req.Mode != "" {
+		valid := false
+		for _, o := range opts {
+			if o.Category == "mode" && o.Type == "select" && o.Current == req.Mode {
+				for _, v := range values(o.Options) {
+					if v == req.Mode {
+						valid = true
+					}
+				}
+			}
+		}
+		if !valid {
+			return res, fmt.Errorf("ACP mode %q is not effective", req.Mode)
+		}
+	}
 	content := req.Content
 	if !supports {
 		content = instructions + "\n\n" + content
@@ -467,8 +693,7 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	if e != nil {
 		return res, e
 	}
-	advance("complete")
-	timing.Complete = true
+	advance("session_close")
 	var stop struct {
 		Reason string `json:"stopReason"`
 	}
@@ -486,6 +711,19 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 		return res, e
 	}
 	res.JSON = data
+	if c.closeSupported {
+		_, e = request("session/close", map[string]any{"sessionId": session}, false)
+		if e != nil {
+			var rpc *rpcError
+			if errors.As(e, &rpc) && rpc.unavailable() {
+				c.closeSupported = false
+			} else {
+				return res, e
+			}
+		}
+	}
+	advance("complete")
+	timing.Complete = true
 	return res, nil
 }
 

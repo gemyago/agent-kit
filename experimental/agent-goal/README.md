@@ -9,6 +9,10 @@ go -C experimental/agent-goal build -o ../../tmp/agent-goal .
 
 The binary embeds its role prompts. Configure ACP v1 launchers, authentication and permissions in `agent-goal.json` in the target workspace. See the [configuration reference](../../skills/gak-agent-goal/references/configuration.md) for Codex, OpenCode, and OMP setup and limits of verified behavior. The runner sends role instructions and a response schema through ACP and validates role results. It cancels interactive permission requests. The operator must configure and verify the launcher's access controls.
 
+With `agent.acp`, the runner normally starts one launcher process per invocation and opens a fresh session for each attempt; resuming starts a new process and fresh sessions. When session close is unsupported, a further attempt after two sessions fails and pauses the run before prompting; resuming starts a new connection. Failed attempts also invalidate the connection. Per-role commands remain supported and start a process per attempt.
+
+Attempt protocol frames and diagnostics are bounded separately at 1 MiB each; shared launcher stderr is bounded at 1 MiB per connection and recorded separately from attempt logs. Logs may contain sensitive content. In the matched unnoted local trials, shared setup saved about 19 seconds across 14 sessions; prompt and wall times varied. Codex ACP 2.17.0 was verified with fresh sessions and advertised role modes; other launcher modes need their own verification.
+
 ## Offline weather trial
 
 The [goal](docs/trial-goal.md) uses a fixed synthetic snapshot. From the repository root, create the snapshot and disposable workspace, then create `tmp/weather-trial/agent-goal.json` using the complete configuration reference above before running:
