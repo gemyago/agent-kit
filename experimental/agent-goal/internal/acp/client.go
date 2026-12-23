@@ -188,6 +188,7 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	session := ""
 	var text strings.Builder
 	var opts []option
+	permissionDeclined := false
 	request := func(method string, params any, prompt bool) (json.RawMessage, error) { return nil, nil }
 	_ = request
 	request = func(method string, params any, prompt bool) (json.RawMessage, error) {
@@ -258,6 +259,7 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 				if f.Method != "" && len(f.ID) > 0 {
 					var reply any
 					if f.Method == "session/request_permission" {
+						permissionDeclined = true
 						reply = map[string]any{"jsonrpc": "2.0", "id": f.ID, "result": map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}}
 						_, _ = io.WriteString(diaglog, permissionDiagnostic)
 					} else {
@@ -427,6 +429,9 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	}
 	if e = json.Unmarshal(raw, &stop); e != nil {
 		return res, e
+	}
+	if stop.Reason == "cancelled" && permissionDeclined {
+		return res, errors.New("ACP turn stopped: cancelled after a permission request was declined")
 	}
 	if stop.Reason != "end_turn" {
 		return res, fmt.Errorf("ACP turn stopped: %s", stop.Reason)

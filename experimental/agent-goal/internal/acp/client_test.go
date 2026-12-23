@@ -79,11 +79,15 @@ func TestFakeAgent(t *testing.T) {
 			if mode == "permission-overflow" {
 				fmt.Fprint(os.Stderr, strings.Repeat("x", limit+1))
 			}
-			if mode == "permission" || mode == "permission-overflow" {
+			if mode == "permission" || mode == "permission-overflow" || mode == "permission-cancelled" {
 				fmt.Println(`{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{}}`)
 				if !scan.Scan() || !strings.Contains(scan.Text(), `"cancelled"`) {
 					os.Exit(5)
 				}
+			}
+			if mode == "permission-cancelled" || mode == "plain-cancelled" {
+				respond(m.ID, map[string]any{"stopReason": "cancelled"})
+				continue
 			}
 			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"exec-1","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"exec-1"}]}}}`)
 			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":[{"type":"text","text":"ignored"}]}}}`)
@@ -129,7 +133,7 @@ func TestRun(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, model, effort string
 		wantErr, wantSent         bool
-	}{{"fallback", "fallback", "", "", false, true}, {"prose", "prose", "", "", false, true}, {"append and refreshed options", "append", "luna", "high", false, true}, {"unsupported", "fallback", "missing", "", true, false}, {"permission", "permission", "", "", false, true}, {"permission overflow", "permission-overflow", "", "", true, true}, {"unknown notification and request", "notification", "", "", false, true}, {"malformed notification", "malformed-notification", "", "", true, true}, {"invalid", "bad", "", "", true, true}, {"cancel", "cancel", "", "", true, true}} {
+	}{{"fallback", "fallback", "", "", false, true}, {"prose", "prose", "", "", false, true}, {"append and refreshed options", "append", "luna", "high", false, true}, {"unsupported", "fallback", "missing", "", true, false}, {"permission", "permission", "", "", false, true}, {"permission overflow", "permission-overflow", "", "", true, true}, {"unknown notification and request", "notification", "", "", false, true}, {"malformed notification", "malformed-notification", "", "", true, true}, {"invalid", "bad", "", "", true, true}, {"permission cancelled", "permission-cancelled", "", "", true, true}, {"plain cancelled", "plain-cancelled", "", "", true, true}, {"cancel", "cancel", "", "", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, stderr, diagnostics bytes.Buffer
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -141,6 +145,12 @@ func TestRun(t *testing.T) {
 			r, e := Run(ctx, Request{Command: []string{"env", "ACP_FAKE=yes", "ACP_MODE=" + tc.mode, exe, "-test.run=^TestFakeAgent$"}, Workspace: dir, Instructions: "trusted instruction", Schema: "{}", Content: "goal", Model: tc.model, ReasoningEffort: tc.effort, Stdout: &out, Stderr: &stderr, Diagnostics: &diagnostics})
 			if (e != nil) != tc.wantErr || r.PromptSent != tc.wantSent {
 				t.Fatalf("result %+v error %v stderr %s", r, e, stderr.String())
+			}
+			if tc.mode == "permission-cancelled" && (e == nil || !strings.Contains(e.Error(), "permission request was declined") || !strings.Contains(diagnostics.String(), "permission request cancelled")) {
+				t.Fatalf("missing permission context: %v %s", e, diagnostics.String())
+			}
+			if tc.mode == "plain-cancelled" && (e == nil || strings.Contains(e.Error(), "permission")) {
+				t.Fatalf("unexpected permission context: %v", e)
 			}
 			if !tc.wantErr && string(r.JSON) != `{"ok":true}` {
 				t.Fatalf("result %s", r.JSON)

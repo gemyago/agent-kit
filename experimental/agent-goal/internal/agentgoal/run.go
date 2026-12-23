@@ -367,9 +367,14 @@ func Run(args []string) error {
 		if e = os.WriteFile(flight.Prefix+"request.json", rb, 0600); e != nil {
 			return e
 		}
+		fmt.Fprintf(os.Stderr, "round %d attempt %d %s: starting ACP setup\n", flight.Round, flight.Attempt, role)
 		out, _, _, startedCmd, callErr := invokeAttempt(root, c, rb, flight.Prefix, func() error {
 			flight.PrePrompt = false
-			return save(statePath, s)
+			if err := save(statePath, s); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "round %d attempt %d %s: setup complete; sending prompt and waiting for result\n", flight.Round, flight.Attempt, role)
+			return nil
 		})
 		var result roleResult
 		if callErr == nil {
@@ -381,7 +386,7 @@ func Run(args []string) error {
 		if callErr != nil {
 			s.InFlight = nil
 			s.Status = "paused"
-			s.Reason = callErr.Error()
+			s.Reason = fmt.Sprintf("round %d attempt %d %s: %v (diagnostics: %s)", flight.Round, flight.Attempt, role, callErr, flight.Prefix+"diagnostics.log")
 			if role == "worker" && startedCmd {
 				s.Reconcile = true
 				s.Reason = "worker requires reconciliation: " + s.Reason
