@@ -260,6 +260,8 @@ func TestACPWorkerFailuresAndLogs(t *testing.T) {
 	}{
 		{"pre-prompt", "missing", "", false},
 		{"ambiguous", "", "bad", true},
+		{"cancel-plain", "", "cancel-plain", true},
+		{"cancel-permission", "", "cancel-permission", true},
 		{"success", "", `{"outcome":"reported","summary":"done","assignment":"","evidence":"","reason":"","artifacts":[]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -274,6 +276,13 @@ for line in sys.stdin:
  if method=='initialize': r={'protocolVersion':1,'agentCapabilities':{}}
  elif method=='session/new': r={'sessionId':'s','configOptions':[]}
  elif method=='session/prompt':
+  if sys.argv[1].startswith('cancel-'):
+   if sys.argv[1]=='cancel-permission':
+    print(json.dumps({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{}}),flush=True)
+    reply=json.loads(sys.stdin.readline())
+    if reply.get('result',{}).get('outcome',{}).get('outcome')!='cancelled': sys.exit(7)
+   print(json.dumps({'jsonrpc':'2.0','id':i,'result':{'stopReason':'cancelled'}}),flush=True)
+   continue
   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':sys.argv[1]}}}}),flush=True)
   r={'stopReason':'end_turn'}
  else: continue
@@ -309,6 +318,27 @@ for line in sys.stdin:
 			}
 			if len(j.References) < 3 || !strings.HasSuffix(j.References[len(j.References)-1], "diagnostics.log") {
 				t.Fatalf("references: %+v", j)
+			}
+			if strings.HasPrefix(tc.name, "cancel-") {
+				if s.Status != "paused" || s.Phase != "worker" || s.Round != 1 || s.Attempt != 3 || s.InFlight != nil || j.Outcome != "failed" || j.Round != 1 || j.Attempt != 2 || j.Role != "worker" {
+					t.Fatalf("cancelled worker state: %+v", s)
+				}
+				for _, ref := range j.References {
+					if _, err := os.Stat(ref); err != nil {
+						t.Fatal(err)
+					}
+				}
+				diag, err := os.ReadFile(j.References[len(j.References)-1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				permission := tc.name == "cancel-permission"
+				if strings.Contains(s.Reason, "permission request was declined") != permission || strings.Contains(string(diag), "permission request cancelled") != permission || !strings.Contains(string(raw), "cancelled") {
+					t.Fatalf("reason=%q logs=%s diagnostics=%s", s.Reason, raw, diag)
+				}
+				if err := Run([]string{"run", "test", "--workspace", dir}); err == nil || !strings.Contains(err.Error(), "reconcil") {
+					t.Fatalf("recovery required: %v", err)
+				}
 			}
 			if tc.name == "success" {
 				result, err := os.ReadFile(filepath.Join(dir, ".agent-goal", "test", "rounds", "0001", "02-worker-result.json"))
