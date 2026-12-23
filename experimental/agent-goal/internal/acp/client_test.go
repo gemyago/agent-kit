@@ -142,7 +142,17 @@ func TestRun(t *testing.T) {
 				ctx, cancel = context.WithTimeout(context.Background(), 200*time.Millisecond)
 			}
 			defer cancel()
-			r, e := Run(ctx, Request{Command: []string{"env", "ACP_FAKE=yes", "ACP_MODE=" + tc.mode, exe, "-test.run=^TestFakeAgent$"}, Workspace: dir, Instructions: "trusted instruction", Schema: "{}", Content: "goal", Model: tc.model, ReasoningEffort: tc.effort, Stdout: &out, Stderr: &stderr, Diagnostics: &diagnostics})
+			var timing Timing
+			r, e := Run(ctx, Request{OnTiming: func(t Timing) { timing = t }, Command: []string{"env", "ACP_FAKE=yes", "ACP_MODE=" + tc.mode, exe, "-test.run=^TestFakeAgent$"}, Workspace: dir, Instructions: "trusted instruction", Schema: "{}", Content: "goal", Model: tc.model, ReasoningEffort: tc.effort, Stdout: &out, Stderr: &stderr, Diagnostics: &diagnostics})
+			if timing.Processes != 1 || timing.Sessions != 1 || timing.LaunchInitialize <= 0 || timing.SessionCreation <= 0 || timing.SessionConfiguration <= 0 {
+				t.Fatalf("missing setup timing: %+v", timing)
+			}
+			if tc.mode == "unsupported" && (timing.Stage != "session_configuration" || timing.Complete || timing.Prompt != 0) {
+				t.Fatalf("partial timing: %+v", timing)
+			}
+			if !tc.wantErr && (timing.Stage != "complete" || !timing.Complete || timing.Prompt <= 0) {
+				t.Fatalf("completed timing: %+v", timing)
+			}
 			if (e != nil) != tc.wantErr || r.PromptSent != tc.wantSent {
 				t.Fatalf("result %+v error %v stderr %s", r, e, stderr.String())
 			}

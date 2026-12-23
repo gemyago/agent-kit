@@ -26,6 +26,7 @@ type Request struct {
 	Workspace, Instructions, Schema, Content, Model, ReasoningEffort string
 	Stdout, Stderr, Diagnostics                                      io.Writer
 	BeforePrompt                                                     func() error
+	OnTiming                                                         func(Timing)
 }
 
 // Result contains a single JSON object and whether the prompt may have reached
@@ -33,6 +34,18 @@ type Request struct {
 type Result struct {
 	JSON       []byte
 	PromptSent bool
+}
+
+// Timing records elapsed stage durations. Stage names indicate incomplete attempts.
+type Timing struct {
+	Stage                string        `json:"stage"`
+	Complete             bool          `json:"complete"`
+	LaunchInitialize     time.Duration `json:"launch_initialize_ns"`
+	SessionCreation      time.Duration `json:"session_creation_ns"`
+	SessionConfiguration time.Duration `json:"session_configuration_ns"`
+	Prompt               time.Duration `json:"prompt_ns"`
+	Processes            int           `json:"processes"`
+	Sessions             int           `json:"sessions"`
 }
 
 const limit = 1 << 20
@@ -101,6 +114,31 @@ func values(cs []choice) []string {
 // Run starts the configured command directly in Workspace and tears down its
 // process group before returning. Context controls the entire attempt.
 func Run(ctx context.Context, req Request) (res Result, err error) {
+	timing := Timing{Stage: "launch_initialize"}
+	stageStart := time.Now()
+	advance := func(next string) {
+		elapsed := time.Since(stageStart)
+		switch timing.Stage {
+		case "launch_initialize":
+			timing.LaunchInitialize = elapsed
+		case "session_creation":
+			timing.SessionCreation = elapsed
+		case "session_configuration":
+			timing.SessionConfiguration = elapsed
+		case "prompt":
+			timing.Prompt = elapsed
+		}
+		timing.Stage = next
+		stageStart = time.Now()
+	}
+	defer func() {
+		if timing.Stage != "complete" {
+			advance(timing.Stage)
+		}
+		if req.OnTiming != nil {
+			req.OnTiming(timing)
+		}
+	}()
 	if len(req.Command) == 0 || req.Command[0] == "" || !filepath.IsAbs(req.Workspace) {
 		return res, errors.New("ACP requires a command and absolute workspace")
 	}
@@ -122,6 +160,7 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	if e = cmd.Start(); e != nil {
 		return res, e
 	}
+	timing.Processes = 1
 	outlog := &bounded{w: req.Stdout, max: limit}
 	errlog := &bounded{w: req.Stderr, max: limit}
 	diaglog := &bounded{w: req.Diagnostics, max: limit}
@@ -348,6 +387,7 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	if init.Version != 1 {
 		return res, fmt.Errorf("unsupported ACP version %d", init.Version)
 	}
+	advance("session_creation")
 	instructions := req.Instructions + "\n\nReturn exactly one JSON object matching this schema, without Markdown:\n" + req.Schema
 	supports := len(init.Capabilities.Session.SystemPrompt) > 0 && string(init.Capabilities.Session.SystemPrompt) != "null" && string(init.Capabilities.Session.SystemPrompt) != "false"
 	newParams := map[string]any{"cwd": req.Workspace, "mcpServers": []any{}}
@@ -370,6 +410,8 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	if session == "" {
 		return res, errors.New("ACP session missing ID")
 	}
+	timing.Sessions = 1
+	advance("session_configuration")
 	for _, setting := range []struct{ category, value string }{{"model", req.Model}, {"thought_level", req.ReasoningEffort}} {
 		if setting.value == "" {
 			continue
@@ -420,10 +462,13 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	if !supports {
 		content = instructions + "\n\n" + content
 	}
+	advance("prompt")
 	raw, e = request("session/prompt", map[string]any{"sessionId": session, "prompt": []any{map[string]any{"type": "text", "text": content}}}, true)
 	if e != nil {
 		return res, e
 	}
+	advance("complete")
+	timing.Complete = true
 	var stop struct {
 		Reason string `json:"stopReason"`
 	}

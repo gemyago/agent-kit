@@ -229,6 +229,11 @@ func Run(args []string) error {
 	if op != "run" {
 		return errors.New("unknown command")
 	}
+	invocationStart := time.Now()
+	processes, sessions := 0, 0
+	defer func() {
+		fmt.Fprintf(os.Stderr, "ACP invocation: wall=%s processes=%d sessions=%d\n", time.Since(invocationStart), processes, sessions)
+	}()
 	if *rounds < 1 {
 		return errors.New("rounds must be positive")
 	}
@@ -375,6 +380,11 @@ func Run(args []string) error {
 			}
 			fmt.Fprintf(os.Stderr, "round %d attempt %d %s: setup complete; sending prompt and waiting for result\n", flight.Round, flight.Attempt, role)
 			return nil
+		}, func(t acp.Timing) {
+			processes += t.Processes
+			sessions += t.Sessions
+			b, _ := json.Marshal(t)
+			fmt.Fprintf(os.Stderr, "round %d attempt %d %s timing: %s\n", flight.Round, flight.Attempt, role, b)
 		})
 		var result roleResult
 		if callErr == nil {
@@ -499,11 +509,11 @@ func outputSchema(role string) ([]byte, error) {
 }
 
 func invoke(root string, c roleConfig, input []byte) ([]byte, []byte, bool, error) {
-	out, _, stderr, sent, err := invokeAttempt(root, c, input, "", nil)
+	out, _, stderr, sent, err := invokeAttempt(root, c, input, "", nil, nil)
 	return out, stderr, sent, err
 }
 
-func invokeAttempt(root string, c roleConfig, input []byte, prefix string, beforePrompt func() error) ([]byte, []byte, []byte, bool, error) {
+func invokeAttempt(root string, c roleConfig, input []byte, prefix string, beforePrompt func() error, onTiming func(acp.Timing)) ([]byte, []byte, []byte, bool, error) {
 	{
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -543,7 +553,15 @@ func invokeAttempt(root string, c roleConfig, input []byte, prefix string, befor
 			}()
 			stdoutWriter, stderrWriter, diagWriter = files[0], files[1], files[2]
 		}
-		result, err := acp.Run(ctx, acp.Request{Command: c.Command, Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Stdout: stdoutWriter, Stderr: stderrWriter, Diagnostics: diagWriter, BeforePrompt: beforePrompt})
+		result, err := acp.Run(ctx, acp.Request{Command: c.Command, Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Stdout: stdoutWriter, Stderr: stderrWriter, Diagnostics: diagWriter, BeforePrompt: beforePrompt, OnTiming: func(t acp.Timing) {
+			if prefix != "" {
+				b, _ := json.Marshal(t)
+				fmt.Fprintf(diagWriter, "ACP timing: %s\n", b)
+			}
+			if onTiming != nil {
+				onTiming(t)
+			}
+		}})
 		return result.JSON, raw.Bytes(), stderr.Bytes(), result.PromptSent, err
 	}
 }

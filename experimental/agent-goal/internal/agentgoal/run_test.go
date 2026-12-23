@@ -363,7 +363,7 @@ func TestACPStreamsLogsBeforeExit(t *testing.T) {
 	prefix := filepath.Join(dir, "attempt-")
 	c := roleConfig{Adapter: "acp", Command: []string{"python3", "-c", `import sys,time; print('raw-stderr',file=sys.stderr,flush=True); print('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}',flush=True); time.sleep(5)`}, Timeout: 1}
 	done := make(chan struct{})
-	go func() { defer close(done); invokeAttempt(dir, c, []byte(`{"role":"worker"}`), prefix, nil) }()
+	go func() { defer close(done); invokeAttempt(dir, c, []byte(`{"role":"worker"}`), prefix, nil, nil) }()
 	deadline := time.Now().Add(800 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		out, _ := os.ReadFile(prefix + "stdout.log")
