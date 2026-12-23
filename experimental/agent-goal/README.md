@@ -79,6 +79,21 @@ Run `tmp/agent-goal check --workspace /absolute/path/to/workspace` before regist
 
 The tested adapter supports `session/close`: each attempt gets a fresh session, and successful closes allow reuse of the launcher beyond two sessions. Closing a session does not delete its saved transcript or undo changes.
 
+## Opt-in real ACP integration tests
+
+From the repository root, run the real `check` command against OMP, Claude Code ACP, and Codex ACP:
+
+```sh
+mkdir -p tmp/go-acp
+GOTMPDIR="$PWD/tmp/go-acp" go -C experimental/agent-goal test -tags=acp_integration -count=1 -timeout=10m -v -run '^TestACPIntegrationCheck$' ./internal/agentgoal
+```
+
+Plain `go test ./...` and the installation tests do not run this suite. To run just one launcher, replace the `-run` value with `'^TestACPIntegrationCheck$/^OMP$'`, `'^TestACPIntegrationCheck$/^ClaudeCodeACP$'`, or `'^TestACPIntegrationCheck$/^CodexACP$'`.
+
+- Use the launchers and authentication described above. The tests look for `omp`, `claude-agent-acp`, and `codex-acp` on `PATH`. Set `AGENT_GOAL_OMP_BIN`, `AGENT_GOAL_CLAUDE_ACP_BIN`, or `AGENT_GOAL_CODEX_ACP_BIN` to an absolute executable path to override the corresponding lookup. For the local Claude adapter install above, set `AGENT_GOAL_CLAUDE_ACP_BIN="$PWD/tmp/claude-acp/node_modules/.bin/claude-agent-acp"` (export it or prefix the test command). The adapter uses ACP v1 and the `claude` on `PATH` unless you set `CLAUDE_CODE_EXECUTABLE` to an absolute path.
+- The tests use the role modes above and the launchers' configured model and effort defaults. Each role has a 60-second timeout. Missing launchers, unavailable authentication, or bad replies fail the selected subtest; none of them are skipped after opt-in.
+- Each check gets a temporary workspace and nested runner config under `tmp/`. The tests inherit your launcher settings and credentials and make live model requests, which may incur charges. Use only trusted local executables and reviewed launcher profiles. The tests do not log in or rewrite launcher settings, but the launchers may retain sessions or other state in their own homes. A passing check does not verify permissions.
+
 ## Offline weather trial
 
 The [goal](docs/trial-goal.md) uses a fixed synthetic snapshot. From the repository root, create the snapshot and disposable workspace, then run setup. Review the draft at `tmp/weather-trial/.agent-goal/agent-goal.json`, edit the shared `agent.acp` launcher command and each role setting as needed, and run check before registering the goal:
