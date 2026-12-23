@@ -10,4 +10,4 @@ Create `agent-goal.json` in the target workspace. This complete example uses an 
 }
 ```
 
-Model and reasoning effort are optional. An installed and authenticated Codex can instead use the built-in form, for example `{"adapter":"codex","model":"gpt-6-luna","timeout_seconds":900}`. A plain external JSON protocol command uses `{"command":["/absolute/path/to/agent"],"timeout_seconds":900}` without adapter, model or reasoning effort. Configure each of the three roles separately.
+For ACP, model and reasoning effort are optional. An installed and authenticated Codex can instead use the built-in form, which requires a nonblank model, for example `{"adapter":"codex","model":"gpt-6-luna","timeout_seconds":900}`. A plain external JSON protocol command uses `{"command":["/absolute/path/to/agent"],"timeout_seconds":900}` without adapter, model or reasoning effort. Configure each of the three roles separately.

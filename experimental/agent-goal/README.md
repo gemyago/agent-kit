@@ -62,4 +62,4 @@ The journal points to role records under the trial workspace's `.agent-goal/` di
 
 ## Migrating the Python adapter
 
-The Python wrapper `adapters/codex.py` has been removed. For each role whose `command` explicitly invokes that script, replace the command with `"adapter": "codex"` and optionally set `model`, `reasoning_effort`, and `timeout_seconds` as shown above. Install and authenticate Codex separately. Alternatively configure an ACP launcher as described above; unrelated plain-command adapters continue to use the JSON protocol.
+The Python wrapper `adapters/codex.py` has been removed. For each role whose `command` explicitly invokes that script, replace the command with `"adapter": "codex"` and set the required `model` to the value previously passed to `--model`. You may also set `reasoning_effort` and `timeout_seconds` as shown above. Install and authenticate Codex separately. Alternatively configure an ACP launcher as described above; unrelated plain-command adapters continue to use the JSON protocol.
