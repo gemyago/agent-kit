@@ -11,6 +11,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,15 +23,15 @@ import (
 // Diagnostics receives separately bounded client-generated messages.
 // Instructions and Schema are trusted; Content is the user-turn context.
 type Request struct {
-	Command                                                                []string
-	Workspace, Instructions, Schema, Content, Model, ReasoningEffort, Mode string
-	Stdout, Stderr, Diagnostics                                            io.Writer
-	BeforePrompt                                                           func() error
-	OnTiming                                                               func(Timing)
-	OnLauncherStart                                                        func()
-	OnLauncherReady                                                        func(time.Duration)
-	OnSessionOpen                                                          func()
-	OnSessionReady                                                         func(time.Duration)
+	Command                                                          []string
+	Workspace, Instructions, Schema, Content, Model, ReasoningEffort string
+	Stdout, Stderr, Diagnostics                                      io.Writer
+	BeforePrompt                                                     func() error
+	OnTiming                                                         func(Timing)
+	OnLauncherStart                                                  func()
+	OnLauncherReady                                                  func(time.Duration)
+	OnSessionOpen                                                    func()
+	OnSessionReady                                                   func(time.Duration)
 }
 
 // Result contains a single JSON object and whether the prompt may have reached
@@ -624,85 +625,46 @@ func (c *Connection) Run(ctx context.Context, req Request) (res Result, err erro
 	c.sessions++
 	advance("session_configuration")
 	type setting struct{ category, value string }
-	modelSettings := []setting{{"model", req.Model}, {"thought_level", req.ReasoningEffort}}
-	modeSetting := setting{"mode", req.Mode}
+	settings := [...]setting{{"model", req.Model}, {"thought_level", req.ReasoningEffort}}
 	offers := func(o option, s setting) bool {
 		return o.Category == s.category && o.Type == "select" && hasChoice(o.Options, s.value)
 	}
-	apply := func(s setting, deferUnavailable bool) error {
+	// The model may change which effort option and choices the agent offers.
+	for _, s := range settings {
 		if s.value == "" {
-			return nil
+			continue
 		}
-		for _, o := range opts {
-			if !offers(o, s) {
-				continue
-			}
-			raw, err := request("session/set_config_option", map[string]any{"sessionId": session, "configId": o.ID, "value": s.value}, false)
-			if err != nil {
-				return err
-			}
-			var updated struct {
-				Options []option `json:"configOptions"`
-			}
-			if err = json.Unmarshal(raw, &updated); err != nil {
-				return err
-			}
-			opts = updated.Options
-			for _, applied := range opts {
-				if applied.ID == o.ID && applied.Current == s.value && offers(applied, s) {
-					return nil
+		i := slices.IndexFunc(opts, func(o option) bool { return offers(o, s) })
+		if i < 0 {
+			var available []string
+			for _, o := range opts {
+				if o.Category == s.category && o.Type == "select" {
+					available = append(available, values(o.Options)...)
 				}
 			}
-			return fmt.Errorf("ACP %s %q was not applied", s.category, s.value)
+			return res, fmt.Errorf("ACP %s %q unavailable; choices: %s", s.category, s.value, strings.Join(available, ", "))
 		}
-		if deferUnavailable {
-			return nil
+		id := opts[i].ID
+		raw, err := request("session/set_config_option", map[string]any{"sessionId": session, "configId": id, "value": s.value}, false)
+		if err != nil {
+			return res, err
 		}
-		var available []string
-		for _, o := range opts {
-			if o.Category == s.category && o.Type == "select" {
-				available = append(available, values(o.Options)...)
-			}
+		var updated struct {
+			Options []option `json:"configOptions"`
 		}
-		return fmt.Errorf("ACP %s %q unavailable; choices: %s", s.category, s.value, strings.Join(available, ", "))
-	}
-	effective := func(s setting) bool {
-		if s.value == "" {
-			return true
+		if err = json.Unmarshal(raw, &updated); err != nil {
+			return res, err
 		}
-		for _, o := range opts {
-			if o.Current == s.value && offers(o, s) {
-				return true
-			}
-		}
-		return false
-	}
-	// A configured mode may expose missing choices. Defer only failed lookups;
-	// an attempted setter must succeed before any further settings are changed.
-	for _, s := range modelSettings {
-		if e = apply(s, modeSetting.value != ""); e != nil {
-			return res, e
+		opts = updated.Options
+		if !slices.ContainsFunc(opts, func(o option) bool { return o.ID == id && o.Current == s.value && offers(o, s) }) {
+			return res, fmt.Errorf("ACP %s %q was not applied", s.category, s.value)
 		}
 	}
-	if e = apply(modeSetting, false); e != nil {
-		return res, e
-	}
-	// Use the refreshed options to apply missing or displaced values once,
-	// in dependency order, without setting the mode again.
-	for _, s := range modelSettings {
-		if !effective(s) {
-			if e = apply(s, false); e != nil {
-				return res, e
-			}
-		}
-	}
-	for _, s := range modelSettings {
-		if !effective(s) {
+	// A later setter can invalidate an earlier choice. Fail before prompting.
+	for _, s := range settings {
+		if s.value != "" && !slices.ContainsFunc(opts, func(o option) bool { return o.Current == s.value && offers(o, s) }) {
 			return res, fmt.Errorf("ACP %s %q is not effective", s.category, s.value)
 		}
-	}
-	if !effective(modeSetting) {
-		return res, fmt.Errorf("ACP mode %q is not effective", modeSetting.value)
 	}
 
 	if req.OnSessionReady != nil {

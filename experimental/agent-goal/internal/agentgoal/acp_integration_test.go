@@ -17,24 +17,20 @@ import (
 func TestACPIntegrationCheck(t *testing.T) {
 	const roleTimeout = 60 // seconds
 	for _, provider := range []struct {
-		name, executableEnv                string
-		launcher                           []string
-		plannerMode, workerMode, guardMode string
+		name, executableEnv string
+		launcher            []string
 	}{
 		{
 			name: "OMP", executableEnv: "AGENT_GOAL_OMP_BIN",
-			launcher:    []string{"omp", "acp"},
-			plannerMode: "plan", workerMode: "default", guardMode: "plan",
+			launcher: []string{"omp", "acp"},
 		},
 		{
 			name: "ClaudeCodeACP", executableEnv: "AGENT_GOAL_CLAUDE_ACP_BIN",
-			launcher:    []string{"claude-agent-acp"},
-			plannerMode: "plan", workerMode: "acceptEdits", guardMode: "plan",
+			launcher: []string{"claude-agent-acp"},
 		},
 		{
 			name: "CodexACP", executableEnv: "AGENT_GOAL_CODEX_ACP_BIN",
-			launcher:    []string{"codex-acp"},
-			plannerMode: "read-only", workerMode: "workspace-write", guardMode: "read-only",
+			launcher: []string{"codex-acp"},
 		},
 	} {
 		t.Run(provider.name, func(t *testing.T) {
@@ -45,9 +41,9 @@ func TestACPIntegrationCheck(t *testing.T) {
 				provider.launcher[0] = path
 			}
 			cfg := config{
-				Planner: roleConfig{Mode: provider.plannerMode, Timeout: roleTimeout},
-				Worker:  roleConfig{Mode: provider.workerMode, Timeout: roleTimeout},
-				Guard:   roleConfig{Mode: provider.guardMode, Timeout: roleTimeout},
+				Planner: roleConfig{Timeout: roleTimeout},
+				Worker:  roleConfig{Timeout: roleTimeout},
+				Guard:   roleConfig{Timeout: roleTimeout},
 			}
 			cfg.Agent.ACP = provider.launcher
 			dir := workspaceTestDir(t)

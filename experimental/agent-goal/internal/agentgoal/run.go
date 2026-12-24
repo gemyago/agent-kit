@@ -614,7 +614,7 @@ func invokeAttemptShared(root string, c roleConfig, input []byte, prefix string,
 			}()
 			stdoutWriter, stderrWriter, diagWriter = files[0], files[1], files[2]
 		}
-		request := acp.Request{Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Mode: c.Mode, Stdout: stdoutWriter, Stderr: stderrWriter, Diagnostics: diagWriter, BeforePrompt: beforePrompt, OnTiming: func(t acp.Timing) {
+		request := acp.Request{Workspace: root, Instructions: roleInstructions[req.Role], Schema: string(schema), Content: string(input), Model: c.Model, ReasoningEffort: c.ReasoningEffort, Stdout: stdoutWriter, Stderr: stderrWriter, Diagnostics: diagWriter, BeforePrompt: beforePrompt, OnTiming: func(t acp.Timing) {
 			if prefix != "" {
 				b, _ := json.Marshal(t)
 				fmt.Fprintf(diagWriter, "ACP timing: %s\n", b)
