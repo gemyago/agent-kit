@@ -1,15 +1,21 @@
 # Prepare the workspace
 
-The skill doesn't install the runner or the agent it launches. Use a trusted `agent-goal` binary, or build it with Go 1.27 or newer from a local agent-kit checkout:
+Use `go run` with Go 1.27 or newer. Go can select the toolchain automatically. No separate build or install is needed.
+
+Prefer a local agent-kit checkout when available. From its root, define this shell function:
 
 ```sh
-# From the checkout root. Go may select the required toolchain automatically.
-go -C experimental/agent-goal version
-mkdir -p tmp
-go -C experimental/agent-goal build -o "$PWD/tmp/agent-goal" .
+module="$PWD/experimental/agent-goal"
+agent-goal() { go -C "$module" run . "$@"; }
 ```
 
-Use that binary's absolute path in place of `agent-goal` in the commands below and in the [run guide](execution.md).
+Without a checkout, use the public module instead:
+
+```sh
+agent-goal() { go run github.com/gemyago/agent-kit/experimental/agent-goal@main "$@"; }
+```
+
+For a reproducible run, replace `@main` with `@` followed by a trusted commit hash. Use the same revision when resuming. If commands run in separate shells, repeat the chosen definition or substitute the `go run` invocation directly. Use absolute workspace and goal paths so they resolve correctly with `-C`.
 
 ## Choose the launcher
 

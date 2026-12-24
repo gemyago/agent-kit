@@ -8,42 +8,41 @@ The [sample goal](docs/trial-goal.md) gives the agents a retirement policy and t
 
 ## Try the review
 
-You'll need an [authenticated ACP launcher](#choose-a-launcher) and Go 1.27 or newer. Go can select the right toolchain automatically. The first command checks the version the runner will actually use. Run these commands from the repository root in the same shell:
+You'll need an [authenticated ACP launcher](#choose-a-launcher) and Go 1.27 or newer. Go can select the right toolchain automatically. The examples use the local checkout from the repository root. You can also run the [public Go module](https://github.com/gemyago/agent-kit/tree/main/experimental/agent-goal) directly without cloning the repository.
+
+Start with an empty `tmp/routes` directory. If you've used it before, choose a fresh path throughout the example.
 
 ```sh
 go -C experimental/agent-goal version
-mkdir -p tmp
-go -C experimental/agent-goal build -o "$PWD/tmp/agent-goal" .
-runner="$PWD/tmp/agent-goal"
-workspace=$(mktemp -d "$PWD/tmp/routes.XXXXXX")
-"$runner" setup --workspace "$workspace"
+mkdir -p tmp/routes
+go -C experimental/agent-goal run . setup --workspace "$PWD/tmp/routes"
 ```
 
-Open `$workspace/.agent-goal/agent-goal.json`. The draft uses `codex-acp`. For OMP, change just `agent.acp` to `["omp", "acp"]`. For Claude Code, see [the adapter setup](#claude-code). Leave the role settings alone to use your launcher's models.
+Open `tmp/routes/.agent-goal/agent-goal.json`. The draft uses `codex-acp`. For OMP, change just `agent.acp` to `["omp", "acp"]`. For Claude Code, see [the adapter setup](#claude-code). Leave the role settings alone to use your launcher's models.
 
 Use a trusted launcher profile. All roles share its permissions. The planner and guard are asked not to write, but the workspace is **not a sandbox**. Ensure the worker can create files and the guard can read them without interactive approval. `check` only tests startup, authentication, role settings and a model reply.
 
 ```sh
-"$runner" check --workspace "$workspace"
+go -C experimental/agent-goal run . check --workspace "$PWD/tmp/routes"
 ```
 
 Once all three roles pass, register the goal and run one round. `register` saves a copy of the goal and prints nothing on success.
 
 ```sh
-"$runner" register routes "$PWD/experimental/agent-goal/docs/trial-goal.md" --workspace "$workspace"
-"$runner" run routes --workspace "$workspace" --rounds 1
-"$runner" status routes --workspace "$workspace"
-"$runner" journal routes --workspace "$workspace"
+go -C experimental/agent-goal run . register routes "$PWD/experimental/agent-goal/docs/trial-goal.md" --workspace "$PWD/tmp/routes"
+go -C experimental/agent-goal run . run routes --workspace "$PWD/tmp/routes" --rounds 1
+go -C experimental/agent-goal run . status routes --workspace "$PWD/tmp/routes"
+go -C experimental/agent-goal run . journal routes --workspace "$PWD/tmp/routes"
 ```
 
-Expect `routes: paused, phase planner; round limit reached`. Compare the guard's finding with `$workspace/search.md`. Did the worker account for the 18 indirect calls? Does the file start with `Keep`? If the guard reported `needs_work`, watch for a correction to Search before work starts on Export.
+Expect `routes: paused, phase planner; round limit reached`. Compare the guard's finding with `tmp/routes/search.md`. Did the worker account for the 18 indirect calls? Does the file start with `Keep`? If the guard reported `needs_work`, watch for a correction to Search before work starts on Export.
 
 Resume the **same** goal:
 
 ```sh
-"$runner" run routes --workspace "$workspace"
-"$runner" status routes --workspace "$workspace"
-"$runner" journal routes --workspace "$workspace"
+go -C experimental/agent-goal run . run routes --workspace "$PWD/tmp/routes"
+go -C experimental/agent-goal run . status routes --workspace "$PWD/tmp/routes"
+go -C experimental/agent-goal run . journal routes --workspace "$PWD/tmp/routes"
 ```
 
 Look for `routes: complete, phase complete` and a final `guard verified` after `planner complete`. Check the actual decisions: Search stays because the CLI still uses it. Export can go to its owner for approval, not straight to removal. If the run paused for another reason, [inspect the pause before retrying](../../skills/gak-agent-goal/references/execution.md).
