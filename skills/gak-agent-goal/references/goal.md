@@ -7,7 +7,7 @@ Write the agreed workflow as standalone Markdown. Include decisions, workspace p
 - **Failure and stop conditions:** Say what to repair and recheck, when not to advance, and what requires an operator decision. Do not silently skip items.
 - **Whole-goal acceptance:** Give reproducible checks, expected results, and any direct inspection needed across the entire inventory. This is what the final guard must verify independently.
 
-Before registering, confirm the guard can run the required commands and read the required evidence in the target workspace with its configured noninteractive permissions. A passing launcher `check` proves neither. If a check is unavailable, specify a feasible alternative the guard can verify independently against the same criterion. If no equivalent is available, report the blocker instead of registering, weakening acceptance, or widening permissions.
+Before registering, confirm the guard can run the required commands and read the required evidence in the target workspace with the configured noninteractive permissions. Separately confirm the worker can make any required writes. A passing launcher `check` does not prove any of this. If a guard check is unavailable, specify a feasible alternative the guard can verify independently against the same criterion. If there is no equivalent check or the worker cannot make a required write, report the blocker instead of registering, weakening acceptance, or widening permissions.
 
 This is guidance for the planner, worker, and guard, not a script. Do not encode each role turn or invent runner syntax.
 

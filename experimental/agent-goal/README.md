@@ -7,11 +7,13 @@ mkdir -p tmp
 go -C experimental/agent-goal build -o ../../tmp/agent-goal .
 ```
 
-The binary embeds its role prompts. Choose the runner and target workspace, then run `setup --workspace <path>`. The runner reads only `.agent-goal/agent-goal.json`: setup creates an editable draft there when absent and preserves it when present. Any root `agent-goal.json` is left untouched, and setup does not launch ACP. The draft is a Codex ACP example: `agent.acp` is `["codex-acp"]`, planner and guard use `read-only`, and worker uses `workspace-write`. Codex ACP 2.17.0 was verified with those modes and fresh sessions. For the other launchers below, replace both the launcher and the Codex mode names.
+The binary embeds its role prompts. Choose the runner and target workspace, then run `setup --workspace <path>`. The runner reads only `.agent-goal/agent-goal.json`: setup creates an editable draft there when absent and preserves it when present. Any root `agent-goal.json` is left untouched, and setup does not launch ACP. The draft uses `["codex-acp"]` as the shared `agent.acp` launcher, with empty model and effort and a 900-second timeout for each role. To use another launcher, replace `agent.acp` as shown below.
 
-Use the [configuration reference](../../skills/gak-agent-goal/references/configuration.md) to review settings, then run `check --workspace <path>` before registering or running a goal. Each role can select advertised `mode`, `model`, and `reasoning_effort` values. Empty values leave launcher choices in place; a mode may change the launcher-selected model or effort. If mode selection changes an explicitly requested model or effort, the runner tries once to restore the changed settings. It stops before prompting if any explicit setting is unsupported or the settings cannot be applied together.
+Use the [configuration reference](../../skills/gak-agent-goal/references/configuration.md) to review settings, then run `check --workspace <path>` before registering or running a goal. Each role inherits the launcher's session defaults unless you set `model` or `reasoning_effort`. The runner applies the model first, then the effort using the choices available after model selection. It stops before prompting if an explicit choice is unavailable, refused, or does not remain in effect.
 
-Check exercises launcher startup, authentication, settings, and a minimal model reply for each role. It asks the model to reply without tools, but does not disable tool use or prevent startup hooks or MCP servers from running. It prints each launcher start and ready event (including initialization time) to stderr; passing role results stay on stdout. A passing check does not verify isolation. The runner cancels interactive permission requests; it cannot prevent actions the launcher authorizes without asking.
+Check exercises launcher startup, authentication, settings, and a minimal model reply for each role. It asks the model to reply without tools, but does not disable tool use or prevent startup hooks or MCP servers from running. It prints each launcher start and ready event (including initialization time) to stderr; passing role results stay on stdout. A passing check does not verify actual access or isolation.
+
+The planner and guard are instructed not to write. These instructions do not enforce isolation, and the runner does not impose separate permissions by role. It cancels interactive permission requests but cannot prevent actions the launcher authorizes without asking. Use a trusted caller-configured launcher and verify any required access boundaries. Before registering, separately confirm that the guard can read the required evidence and run the required checks without interaction and that the worker can make the required writes without interaction.
 
 The runner opens a fresh session for each attempt and reuses the launcher when sessions can be closed. When session close is unavailable, `check` starts a new launcher after two sessions. A goal `run` instead pauses with an error before prompting on the third attempt on that connection; resume to start another launcher. Failed attempts also invalidate the connection.
 
@@ -28,15 +30,15 @@ Run `tmp/agent-goal setup --workspace /absolute/path/to/workspace`, then replace
 ```json
 {
   "agent": {"acp": ["omp", "acp"]},
-  "planner": {"mode": "plan", "model": "", "reasoning_effort": "", "timeout_seconds": 900},
-  "worker": {"mode": "default", "model": "", "reasoning_effort": "", "timeout_seconds": 900},
-  "guard": {"mode": "plan", "model": "", "reasoning_effort": "", "timeout_seconds": 900}
+  "planner": {"model": "", "reasoning_effort": "", "timeout_seconds": 900},
+  "worker": {"model": "", "reasoning_effort": "", "timeout_seconds": 900},
+  "guard": {"model": "", "reasoning_effort": "", "timeout_seconds": 900}
 }
 ```
 
-This invocation uses your normal OMP profile. Its settings determine what starts, which tools and permissions are available, and what session data OMP saves. Use only trusted profiles and workspaces. If you need restrictions, set them deliberately through OMP's profile or launcher controls. The `plan` and `default` role modes select OMP behavior; `plan` is not a read-only filesystem boundary. Verify the file, process, and network boundaries you need independently before unattended runs.
+This invocation uses your normal OMP profile. Its settings determine what starts, which tools and permissions are available, and what session data OMP saves. Use only trusted profiles and workspaces. If you need restrictions, set them deliberately through OMP's profile or launcher controls. Verify the file, process, and network boundaries you need independently before unattended runs.
 
-Run `tmp/agent-goal check --workspace /absolute/path/to/workspace`. The example leaves model and effort to OMP. To pin either, use the exact model ID and effort value advertised by OMP for the selected model. Use `omp models` to find model IDs; `check` reports unavailable choices before prompting. If your profile sets a separate planning model, `plan` can switch to it when the role leaves `model` empty. If you set an explicit role model, verify the combination with `check`. OMP 19.8.12 supports `session/close`; the tested launcher reused one process for all three check roles. Closing a session does not guarantee transcript deletion; Agent Goal also writes its own attempt logs when running a goal.
+Run `tmp/agent-goal check --workspace /absolute/path/to/workspace`. The example leaves model and effort to OMP for all roles. To pin either, use the exact model ID and effort value advertised by OMP for the selected model. Use `omp models` to find model IDs; verify the combination with `check`. OMP 19.8.12 supports `session/close`; the tested launcher reused one process for all three check roles. Closing a session does not guarantee transcript deletion; Agent Goal also writes its own attempt logs when running a goal.
 
 ## Claude Code ACP
 
@@ -51,7 +53,7 @@ claude auth status
 
 Authenticate Claude Code first using its [supported authentication setup](https://code.claude.com/docs/en/authentication). Run `claude auth status` in the same environment the runner will inherit, including any provider settings or `CLAUDE_CONFIG_DIR` you use. The runner does not log in for you. Keep credentials out of the runner config.
 
-Run `tmp/agent-goal setup --workspace /absolute/path/to/workspace`. Edit that workspace's `.agent-goal/agent-goal.json` as shown below, substituting the absolute paths to the installed `claude` and the adapter's `node_modules/.bin/claude-agent-acp`. The mode names replace the Codex draft's values. Empty model and reasoning effort use Claude's configured defaults.
+Run `tmp/agent-goal setup --workspace /absolute/path/to/workspace`. Edit that workspace's `.agent-goal/agent-goal.json` as shown below, substituting the absolute paths to the installed `claude` and the adapter's `node_modules/.bin/claude-agent-acp`. Empty model and reasoning effort leave the launcher defaults in place for all roles.
 
 ```json
 {
@@ -63,13 +65,13 @@ Run `tmp/agent-goal setup --workspace /absolute/path/to/workspace`. Edit that wo
       "/absolute/path/to/agent-kit/tmp/claude-acp/node_modules/.bin/claude-agent-acp"
     ]
   },
-  "planner": {"mode": "plan", "model": "", "reasoning_effort": "", "timeout_seconds": 900},
-  "worker": {"mode": "acceptEdits", "model": "", "reasoning_effort": "", "timeout_seconds": 900},
-  "guard": {"mode": "plan", "model": "", "reasoning_effort": "", "timeout_seconds": 900}
+  "planner": {"model": "", "reasoning_effort": "", "timeout_seconds": 900},
+  "worker": {"model": "", "reasoning_effort": "", "timeout_seconds": 900},
+  "guard": {"model": "", "reasoning_effort": "", "timeout_seconds": 900}
 }
 ```
 
-Run `tmp/agent-goal check --workspace /absolute/path/to/workspace` before registering a goal. A passing check does not verify permissions. `plan` is not read-only isolation, and `acceptEdits` does not confine writes to the workspace. The runner cancels interactive permission requests, but Claude can approve actions without asking it. The adapter skips the workspace trust dialog and can run commands from Claude settings, including hooks and credential helpers. Use trusted folders only. Configure and independently test [Claude Code permission rules](https://code.claude.com/docs/en/permissions) and [sandboxing](https://code.claude.com/docs/en/sandboxing), or external isolation, before unattended runs. Test native file tools as well as shell commands against the boundaries you need.
+Run `tmp/agent-goal check --workspace /absolute/path/to/workspace` before registering a goal. The adapter skips the workspace trust dialog and can run commands from Claude settings, including hooks and credential helpers. Use trusted folders only. Configure and independently test [Claude Code permission rules](https://code.claude.com/docs/en/permissions) and [sandboxing](https://code.claude.com/docs/en/sandboxing), or external isolation, before unattended runs. Test native file tools as well as shell commands against the boundaries you need.
 
 The tested adapter supports `session/close`: each attempt gets a fresh session, and successful closes allow reuse of the launcher beyond two sessions. Closing a session does not delete its saved transcript or undo changes.
 
@@ -77,7 +79,7 @@ The tested adapter supports `session/close`: each attempt gets a fresh session, 
 
 Install the [Codex ACP launcher](https://github.com/agentclientprotocol/codex-acp#installation), authenticate Codex, and check `codex-acp --version`. For example, `npm install -g @agentclientprotocol/codex-acp` installs it on `PATH`. Use an absolute launcher path in `agent.acp` if needed, for example `"acp": ["/absolute/path/to/codex-acp"]`.
 
-Codex ACP 2.17.0 completed a 14-session workflow with the draft role modes and successful session closes. A separate local probe observed read-only command denial and a worker write boundary for specific paths. These observations do not guarantee enforcement in other environments. Verify launcher controls for your workspace.
+Run `tmp/agent-goal check --workspace /absolute/path/to/workspace` before registering a goal. Verify that your launcher settings allow the specific guard checks and worker writes needed in that workspace.
 
 ## Opt-in real ACP integration tests
 
@@ -91,12 +93,12 @@ GOTMPDIR="$PWD/tmp/go-acp" go -C experimental/agent-goal test -tags=acp_integrat
 Plain `go test ./...` and the installation tests do not run this suite. To run just one launcher, replace the `-run` value with `'^TestACPIntegrationCheck$/^OMP$'`, `'^TestACPIntegrationCheck$/^ClaudeCodeACP$'`, or `'^TestACPIntegrationCheck$/^CodexACP$'`.
 
 - Use the launchers and authentication described above. The tests look for `omp`, `claude-agent-acp`, and `codex-acp` on `PATH`. Set `AGENT_GOAL_OMP_BIN`, `AGENT_GOAL_CLAUDE_ACP_BIN`, or `AGENT_GOAL_CODEX_ACP_BIN` to an absolute executable path to override the corresponding lookup. For the local Claude adapter install above, set `AGENT_GOAL_CLAUDE_ACP_BIN="$PWD/tmp/claude-acp/node_modules/.bin/claude-agent-acp"` (export it or prefix the test command). The adapter uses ACP v1 and the `claude` on `PATH` unless you set `CLAUDE_CODE_EXECUTABLE` to an absolute path.
-- The OMP test uses bare `omp acp`, without adding restrictions. All tests use the role modes above and the launchers' configured model and effort defaults. Each role has a 60-second timeout. Missing launchers, unavailable authentication, or bad replies fail the selected subtest; none are skipped after opt-in.
+- The OMP test uses bare `omp acp`, without adding restrictions. All roles use the launchers' configured defaults and have a 60-second timeout. Missing launchers, unavailable authentication, or bad replies fail the selected subtest; none are skipped after opt-in.
 - Each check gets a temporary workspace and nested runner config under `tmp/`. The tests inherit your launcher settings and credentials and make live model requests, which may incur charges. Use only trusted local executables and reviewed launcher profiles. The tests do not log in or rewrite launcher settings, but the launchers may retain sessions or other state in their own homes. The temporary workspace is not a sandbox.
 
 ## Offline weather trial
 
-The [goal](docs/trial-goal.md) uses a fixed synthetic snapshot. From the repository root, create the snapshot and disposable workspace, then run setup. Review the draft at `tmp/weather-trial/.agent-goal/agent-goal.json`, edit the shared `agent.acp` launcher command and each role setting as needed, and run check before registering the goal:
+The [goal](docs/trial-goal.md) uses a fixed synthetic snapshot. From the repository root, create the snapshot and disposable workspace, then run setup. Review the draft at `tmp/weather-trial/.agent-goal/agent-goal.json`, edit the shared `agent.acp` launcher command and role settings as needed, and run check. Before registering, verify that the worker can write the trial outputs and the guard can inspect the snapshot and outputs, all without interaction:
 
 ```sh
 mkdir -p tmp/weather-trial

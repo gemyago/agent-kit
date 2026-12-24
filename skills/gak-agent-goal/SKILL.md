@@ -22,7 +22,7 @@ Each role attempt gets a fresh session. The planner chooses an assignment, the w
 ## Operate the goal
 
 1. Write a standalone [Markdown goal](references/goal.md) with the inventory, iteration order, checks, stop conditions, and whole-goal acceptance. Resolve missing decisions before registering it.
-2. Prepare a trusted workspace and launcher using [runner configuration](references/configuration.md). Use the normal ACP invocation with caller-configured defaults; verify any required permission boundaries separately. `check` requests a no-tool reply; it does not disable tools or prove isolation.
+2. Prepare a trusted workspace and launcher using [runner configuration](references/configuration.md). Use the normal ACP invocation with caller-configured defaults. Verify the guard's access to required checks and evidence, the worker's ability to make required writes, and any required permission boundaries separately. `check` requests a no-tool reply; it does not disable tools or prove access or isolation.
 3. [Register and run](references/execution.md) with an explicit workspace. Use foreground execution unless durable background execution and notification back to the originating session are both supported. Inspect status and journal after each invocation, even if it exits successfully.
 4. Resolve pauses before resuming. Use `--note` for new context; when worker effects are uncertain, inspect partial edits and attempt logs before using `--reconcile` when required. Do not assume interrupted work was undone.
 5. Report completion only when persisted status is `complete` and the final guard's evidence covers the whole goal. Report the verdict, checks, evidence, and remaining blockers or limits; a planner claim, process exit, or notification is not proof.
