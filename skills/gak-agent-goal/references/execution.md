@@ -1,22 +1,35 @@
-# Run and resume a goal
+# Register, run and resume
 
-After [setup and check](configuration.md), register the standalone goal. Substitute your chosen runner and absolute workspace and goal paths. Registration saves a copy of the goal Markdown under `.agent-goal/<id>/`; later edits to the source file do not change it. A one-round run is useful for inspecting the first iteration before handing over the rest.
+After [setup and check](configuration.md), give the goal a new ID. Registration saves a copy of the Markdown in `.agent-goal/<id>/goal.md`. Editing the source file later won't change that copy.
 
 ```sh
-agent-goal register my-goal /absolute/path/to/goal.md --workspace /absolute/path/to/project
-agent-goal run my-goal --workspace /absolute/path/to/project --rounds 1
-agent-goal status my-goal --workspace /absolute/path/to/project
-agent-goal journal my-goal --workspace /absolute/path/to/project
+workspace=/absolute/path/to/project
+agent-goal register accounts /absolute/path/to/goal.md --workspace "$workspace"
+agent-goal run accounts --workspace "$workspace" --rounds 1
+agent-goal status accounts --workspace "$workspace"
+agent-goal journal accounts --workspace "$workspace"
 ```
 
-After each run, inspect status and its pause reason, journal verdicts, and referenced evidence before deciding what to do:
+`--rounds 1` lets the planner start one round. If either guard returns `needs_work`, the findings go back to the planner for another round, subject to the round limit. After **each** run, read `status`, the latest journal entries and the results they point to. A zero exit code can mean the goal paused.
 
-- **Complete:** Confirm `status` is `complete` and the final guard reviewed every milestone and acceptance criterion. Read its evidence before reporting completion. An assignment guard's `verified` or a planner's `complete` is not the final verdict.
-- **Orderly pause:** At a round limit, resume with `agent-goal run my-goal --workspace /absolute/path/to/project`; the default limit is five new planning rounds per invocation. For a blocker, resolve the cause or return the decision to the operator. Add `--note 'what changed'` when the agents need fresh context. This records an operator note and supplies it as findings for the next role; it does not change the registered goal or clear worker uncertainty.
-- **Failure or uncertainty:** Inspect status, journal, and the attempt logs under `.agent-goal/<id>/` (logs may contain sensitive content). Fix launcher or configuration failures before retrying. If a worker may have left partial changes, inspect the affected files and reconcile the effects before replaying any work. When the runner requires reconciliation, resume with `--reconcile 'what ran, what changed, and what remains'`. This records the operator's account and sends it to the planner for a new assignment. Put any additional context in that account rather than combining it with `--note`, which would replace the findings the next role sees.
+## Decide what to do next
 
-## Foreground or background
+- **Round limit reached:** If the evidence looks right, run `agent-goal run accounts --workspace "$workspace"` again. This resumes saved work and allows five new planning rounds by default. Don't register again.
+- **Blocked:** Read the reason. If a guard couldn't run a test, resolve access or return the blocker; don't treat it as a test pass. To pass new information to the next agent, add `--note 'how to run the approved check'` to the resume command. A note doesn't change the goal.
+- **Interrupted or failed:** Check that the previous run has stopped. Inspect the affected files and the attempt logs linked from the journal before retrying. Logs can contain sensitive data. Fix any launcher failure. If the runner requires worker reconciliation, use `--reconcile` as below.
+- **Complete:** Look for the final guard's `verified` result after the planner proposed completion. Compare its evidence with the registered goal. If a criterion is missing or contradicted by the files, report the discrepancy rather than claiming success.
 
-Run in the foreground unless your environment supports both a durable background process and a documented way to notify and resume the originating session. If both are available, start a durable background run with `--on-exit /absolute/path/to/notifier` using that notification mechanism, then yield immediately. On notification, inspect status and journal before reporting or resuming. The notification wakes the operator; it does not prove completion.
+For example, after confirming that an interrupted worker edited a handler but didn't run the tests:
 
-The runner executes the notifier directly once per run that reaches hook setup, after state and log writes and release of any workspace lock it acquired. It passes `AGENT_GOAL_ID`, `AGENT_GOAL_WORKSPACE` (absolute), and `AGENT_GOAL_OUTCOME` (`complete`, `paused`, or `failed`) as environment variables. A late invocation error can report `failed` even if the goal was saved as complete. Hook errors are reported separately and do not replace the run outcome. Invalid arguments rejected before hook setup, failure to resolve the workspace, or a hard kill can prevent delivery.
+```sh
+agent-goal run accounts --workspace "$workspace" \
+  --reconcile 'api/account.py uses AccountReader. Tests were not run. Verify this handler before advancing.'
+```
+
+Reconciliation records what happened and returns control to the planner. Include all new context there. Adding `--note` to the same command would replace the findings the planner sees.
+
+## Background runs
+
+Run in the foreground unless you have both a durable background process and a notification that resumes the originating session. If you have both, start the background run with `--on-exit /absolute/path/to/notifier`, yield immediately, then inspect status and journal on notification.
+
+The runner invokes the executable directly once after an accepted run, after saving state and logs and releasing any workspace lock it acquired. It supplies `AGENT_GOAL_ID`, `AGENT_GOAL_WORKSPACE` (absolute) and `AGENT_GOAL_OUTCOME` (`complete`, `paused` or `failed`). A late error can produce `failed` even after the saved goal reached `complete`. Notifier errors are reported separately. Rejected arguments, an unresolved workspace or a hard kill can prevent delivery.
