@@ -2,50 +2,59 @@
 
 Give Agent Goal a Markdown file describing the work and how to check it. A planner picks the next task, a worker does it, and an independent reviewer (the guard) checks the result. The runner saves progress in the workspace so you can resume in a new session.
 
-For example, two old API routes show zero traffic on the dashboard. Can you retire both? One still gets calls through a compatibility adapter. A useful review has to follow the evidence, not just count zeroes.
+## Try the weather demo
 
-The [sample goal](docs/trial-goal.md) gives the agents a retirement policy and two short case histories. It asks for one decision at a time, a review before moving on, and a final check that both decisions apply the same policy. All the facts are in the file. The run makes real model requests but needs no access to an API or database.
-
-## Try the review
+The [trial goal](docs/trial-goal.md) turns a fixed snapshot into three city records and a ranked report. Pause after the first city, then resume and check the result. The demo makes real model requests but doesn't fetch weather data.
 
 You'll need an [authenticated ACP launcher](#choose-a-launcher) and Go 1.27 or newer. Go can select the right toolchain automatically. The examples use the local checkout from the repository root. You can also run the [public Go module](https://github.com/gemyago/agent-kit/tree/main/experimental/agent-goal) directly without cloning the repository.
 
-Start with an empty `tmp/routes` directory. If you've used it before, choose a fresh path throughout the example.
+Start with an empty `tmp/weather-trial` directory. If you've used it before, choose a fresh path throughout the example.
 
 ```sh
 go -C experimental/agent-goal version
-mkdir -p tmp/routes
-go -C experimental/agent-goal run . setup --workspace "$PWD/tmp/routes"
+mkdir -p tmp/weather-trial
+cat > tmp/weather-trial/weather-snapshot.md <<'SNAPSHOT'
+# Weather trial snapshot
+
+This is synthetic data created for the Agent Goal trial, not a real forecast or an observation. The common forecast date is 2026-07-15. Temperatures are fixed for reproducible offline use.
+
+| City | Forecast date | High (C) | Provenance |
+| --- | --- | ---: | --- |
+| Warsaw | 2026-07-15 | 25 | Synthetic Agent Goal trial snapshot |
+| London | 2026-07-15 | 21 | Synthetic Agent Goal trial snapshot |
+| Lisbon | 2026-07-15 | 30 | Synthetic Agent Goal trial snapshot |
+SNAPSHOT
+go -C experimental/agent-goal run . setup --workspace "$PWD/tmp/weather-trial"
 ```
 
-Open `tmp/routes/.agent-goal/agent-goal.json`. The draft uses `codex-acp`. For OMP, change just `agent.acp` to `["omp", "acp"]`. For Claude Code, see [the adapter setup](#claude-code). Leave the role settings alone to use your launcher's models.
+Open `tmp/weather-trial/.agent-goal/agent-goal.json`. The draft uses `codex-acp`. For OMP, change just `agent.acp` to `["omp", "acp"]`. For Claude Code, see [the adapter setup](#claude-code). Leave the role settings alone to use your launcher's models.
 
 Use a trusted launcher profile. All roles share its permissions. The planner and guard are asked not to write, but the workspace is **not a sandbox**. Ensure the worker can create files and the guard can read them without interactive approval. `check` only tests startup, authentication, role settings and a model reply.
 
 ```sh
-go -C experimental/agent-goal run . check --workspace "$PWD/tmp/routes"
+go -C experimental/agent-goal run . check --workspace "$PWD/tmp/weather-trial"
 ```
 
 Once all three roles pass, register the goal and run one round. `register` saves a copy of the goal and prints nothing on success.
 
 ```sh
-go -C experimental/agent-goal run . register routes "$PWD/experimental/agent-goal/docs/trial-goal.md" --workspace "$PWD/tmp/routes"
-go -C experimental/agent-goal run . run routes --workspace "$PWD/tmp/routes" --rounds 1
-go -C experimental/agent-goal run . status routes --workspace "$PWD/tmp/routes"
-go -C experimental/agent-goal run . journal routes --workspace "$PWD/tmp/routes"
+go -C experimental/agent-goal run . register weather "$PWD/experimental/agent-goal/docs/trial-goal.md" --workspace "$PWD/tmp/weather-trial"
+go -C experimental/agent-goal run . run weather --workspace "$PWD/tmp/weather-trial" --rounds 1
+go -C experimental/agent-goal run . status weather --workspace "$PWD/tmp/weather-trial"
+go -C experimental/agent-goal run . journal weather --workspace "$PWD/tmp/weather-trial"
 ```
 
-Expect `routes: paused, phase planner; round limit reached`. Compare the guard's finding with `tmp/routes/search.md`. Did the worker account for the 18 indirect calls? Does the file start with `Keep`? If the guard reported `needs_work`, watch for a correction to Search before work starts on Export.
+Expect `weather: paused, phase planner; round limit reached`. Compare `tmp/weather-trial/records/warsaw.md` with the snapshot and the guard's verdict. Warsaw's high should be 25 C.
 
-Resume the **same** goal:
+Resume the same goal:
 
 ```sh
-go -C experimental/agent-goal run . run routes --workspace "$PWD/tmp/routes"
-go -C experimental/agent-goal run . status routes --workspace "$PWD/tmp/routes"
-go -C experimental/agent-goal run . journal routes --workspace "$PWD/tmp/routes"
+go -C experimental/agent-goal run . run weather --workspace "$PWD/tmp/weather-trial"
+go -C experimental/agent-goal run . status weather --workspace "$PWD/tmp/weather-trial"
+go -C experimental/agent-goal run . journal weather --workspace "$PWD/tmp/weather-trial"
 ```
 
-Look for `routes: complete, phase complete` and a final `guard verified` after `planner complete`. Check the actual decisions: Search stays because the CLI still uses it. Export can go to its owner for approval, not straight to removal. If the run paused for another reason, [inspect the pause before retrying](../../skills/gak-agent-goal/references/execution.md).
+Look for `weather: complete, phase complete` and a final `guard verified` after `planner complete`. Open `tmp/weather-trial/report.md`. It should list Lisbon (30 C), Warsaw (25 C) and London (21 C), in that order, and identify the data as synthetic. If the run paused again, [inspect the pause before retrying](../../skills/gak-agent-goal/references/execution.md).
 
 ## Choose a launcher
 
