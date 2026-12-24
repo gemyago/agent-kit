@@ -1,33 +1,30 @@
-# Writing a goal
+# Write a goal the guard can check
 
-Turn the agreed plan or handoff into an independent Markdown document. Include decisions and paths the next agent needs, rather than relying on conversation history. The planner uses milestones to make assignments; acceptance checks give the guard independent evidence for the entire outcome.
+Each agent starts in a fresh session. Write down the decisions you already made, not the conversation that led to them. The runner passes your Markdown to the agents; it doesn't parse the milestones into a schedule.
 
-## Template
-
-```markdown
-# Goal: <name>
-Outcome: <observable result>
-Scope: <files or areas in scope>
-Constraints: <limits and preserved behavior>
-Milestones:
-1. <first deliverable>
-2. <next deliverable>
-Acceptance checks:
-- <reproducible command and expected result>
-- <observable criterion and how to inspect it>
-```
-
-## Example
+For example, "migrate the account endpoints and run the tests" leaves the planner guessing which endpoints count. It also lets the guard accept passing tests that never exercise authorization. Give both agents the missing information:
 
 ```markdown
-# Goal: Document the local setup
-Outcome: A new contributor can install and run the project locally.
-Scope: Update docs/setup.md only.
-Constraints: Do not change runtime code or require network access for the check.
-Milestones:
-1. Document prerequisites and installation.
-2. Document how to run and check the project.
-Acceptance checks:
-- Run `test -s docs/setup.md` and expect exit status 0.
-- Read docs/setup.md and confirm it names prerequisites, installation, run and check commands.
+# Move account reads to AccountReader
+
+Use the existing AccountReader. Preserve the response body, status code and
+access rules of each handler. Change only these handlers and their matching
+tests. Other callers still use the old helper, so leave it in place.
+
+Work in this order, one handler per assignment:
+1. api/account.py         - python -m pytest tests/api/test_account.py -q
+2. api/account_limits.py  - python -m pytest tests/api/test_account_limits.py -q
+3. api/account_history.py - python -m pytest tests/api/test_account_history.py -q
+
+For each handler, report changed paths and the test result. Before moving on,
+the guard must inspect the reader call and verify three cases against the
+old behavior: an authorized read, an unauthorized read and a missing account.
+Add missing coverage. Fix failures and recheck the same handler. If the reader
+cannot preserve a contract, stop with a reproducer and the decision needed.
+
+After all three pass, propose completion. The final guard must run the three
+test files together, confirm all three handlers use AccountReader instead of
+the old helper, and check that the diff stays within the six named files.
 ```
+
+For your project, substitute the actual paths, commands and expected results. Keep the last check distinct from the per-item checks: what could still be wrong even if each individual change passed? Make that the final guard's job, not another worker assignment.

@@ -20,9 +20,9 @@ import (
 
 const draftConfig = `{
   "agent": {"acp": ["codex-acp"]},
-  "planner": {"mode": "read-only", "model": "", "reasoning_effort": "", "timeout_seconds": 900},
-  "worker": {"mode": "workspace-write", "model": "", "reasoning_effort": "", "timeout_seconds": 900},
-  "guard": {"mode": "read-only", "model": "", "reasoning_effort": "", "timeout_seconds": 900}
+  "planner": {"model": "", "reasoning_effort": "", "timeout_seconds": 900},
+  "worker": {"model": "", "reasoning_effort": "", "timeout_seconds": 900},
+  "guard": {"model": "", "reasoning_effort": "", "timeout_seconds": 900}
 }
 `
 
@@ -158,7 +158,7 @@ func checkWorkspace(root string) (resultErr error) {
 		}
 		lastRole = item.name
 		stage := "launch_initialize"
-		req := acp.Request{Workspace: root, Instructions: "Do not use tools. Reply with exactly the requested JSON object.", Schema: `{"type":"object","properties":{"reply":{"const":"ok"}},"required":["reply"],"additionalProperties":false}`, Content: `Reply with {"reply":"ok"}. Do not use tools.`, Model: item.c.Model, ReasoningEffort: item.c.ReasoningEffort, Mode: item.c.Mode, Stdout: io.Discard, Stderr: io.Discard, Diagnostics: io.Discard, OnTiming: func(t acp.Timing) { stage = t.Stage }}
+		req := acp.Request{Workspace: root, Instructions: "Do not use tools. Reply with exactly the requested JSON object.", Schema: `{"type":"object","properties":{"reply":{"const":"ok"}},"required":["reply"],"additionalProperties":false}`, Content: `Reply with {"reply":"ok"}. Do not use tools.`, Model: item.c.Model, ReasoningEffort: item.c.ReasoningEffort, Stdout: io.Discard, Stderr: io.Discard, Diagnostics: io.Discard, OnTiming: func(t acp.Timing) { stage = t.Stage }}
 		var result acp.Result
 		if conn != nil && !conn.Available() {
 			err = conn.Close()

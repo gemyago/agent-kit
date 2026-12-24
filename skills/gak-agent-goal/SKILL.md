@@ -1,30 +1,21 @@
 ---
 name: gak-agent-goal
-description: "Prepare and run verifiable goals with the Agent Goal runner."
+description: "Delegate a sequence of tasks that each need judgment, independent review and possible rework. Use for work like migrating one endpoint at a time, with a final check across the whole set."
 ---
 
 # Agent Goal
 
-Use this skill to turn an agreed plan or handoff into a goal another agent can execute and a guard can verify. The runner coordinates a planner, worker, and guard in rounds and records their results. The planner converts the goal and its milestones into assignments; the worker performs an assignment and reports edits and checks; the guard checks the assignment and, at completion, the full goal criteria. Review the guard's verdict and evidence yourself.
+Suppose you need to migrate twelve endpoints without changing their behavior. You could assign the first one, review the diff, send it back if an error response changed, then repeat for the other eleven. Or you can write down the contract once and let Agent Goal manage those decisions.
 
-1. Agree on the outcome, scope, constraints, ordered milestones and reproducible acceptance checks. Use the [goal guide](references/goal.md) to write a Markdown goal. Resolve missing decisions before registration.
-2. Install or configure the runner separately from this skill. Go 1.27 or newer is required for the source launch paths; check the effective version with `go -C <agent-kit-checkout>/experimental/agent-goal version` for a local checkout. Automatic toolchain selection is sufficient.
-3. Set `RUNNER` to a shell function or substitute the invocation below in each command. For a local checkout use `go -C <agent-kit-checkout>/experimental/agent-goal run .`. For remote use `go run github.com/gemyago/agent-kit/experimental/agent-goal@<published-ref>`. The placeholder must be replaced with a confirmed published version or commit containing the nested module; no suitable published ref is currently confirmed. Check the effective Go toolchain for the remote invocation too. Choose the runner and target workspace before setup. The runner reads only `.agent-goal/agent-goal.json`. Setup creates a draft when that nested file is absent and preserves it when it already exists; it leaves any root `agent-goal.json` untouched. The editable draft uses one shared launcher in `agent.acp`, with `mode`, `model`, `reasoning_effort`, and `timeout_seconds` for each role. Planner and guard default to `read-only`, worker to `workspace-write`, model and effort are empty, and each timeout is 900 seconds. Ask the user to review the launcher command and role settings, then use the [configuration reference](references/configuration.md) and run `check` to verify launcher startup, authentication, settings, and a reply before running a goal. Permission boundaries must be configured and verified separately with the launcher's own controls.
-4. From any directory, pass the target project explicitly in every command (replace `agent-goal` below with the chosen invocation):
+A planner assigns work. A worker makes the change. A guard checks it in a fresh session and sends findings back to the planner. When the planner thinks the work is done, a fresh guard checks the **whole goal**, including earlier changes that later work might have broken.
 
-   ```sh
-   agent-goal setup --workspace /absolute/path/to/project
-   agent-goal check --workspace /absolute/path/to/project
-   agent-goal register my-goal /absolute/path/to/goal.md --workspace /absolute/path/to/project
-   agent-goal run my-goal --workspace /absolute/path/to/project --rounds 1
-   agent-goal status my-goal --workspace /absolute/path/to/project
-   agent-goal journal my-goal --workspace /absolute/path/to/project
-   agent-goal run my-goal --workspace /absolute/path/to/project
-   ```
+Use this when you can describe what counts as a good result and what should stop the work. Fix a single bug directly, script an identical edit across files, and delegate unrelated investigations separately. If each step needs a new decision from the user, keep the conversation going instead.
 
-   Setup takes no goal ID and reports whether it created a draft or found the nested config already in place. Check takes no goal ID and makes no goal journal changes. It checks each configured role with a minimal reply and writes launcher start and ready progress, including elapsed initialization time, to stderr. Passing role results stay on stdout. It tests launcher startup, authentication, role settings, and a model reply; it does not verify permission boundaries.
+## Run a workflow
 
-5. Inspect status and journal after each run. Resume with the last command as needed. If a worker outcome is uncertain, inspect possible partial edits and the role logs before resuming with `--reconcile 'what happened'`. Do not assume interrupted work had no effects.
+1. [Write the goal](references/goal.md) for someone with no chat history. Settle known decisions now. For choices that might come up later, say when to stop and ask: "If preserving the response requires a public API change, bring me a reproducer."
+2. [Set up the runner](references/configuration.md) in the target workspace. Confirm the worker can make the changes and the guard can get the evidence without asking for permission mid-run.
+3. [Register and run](references/execution.md). For a new workflow, try one round first. Read the journal: did the planner choose the right unit of work? Did the guard actually check it? If so, resume the same goal.
+4. Report the result only after inspecting the saved status and final guard evidence. Say what passed, what remains unverified and where to find the work. If blocked, return the concrete decision or access needed.
 
-   A harness may use `run --on-exit <executable>` only when it supports both a durable background run and a documented notification that resumes the originating agent. Start the run in that background mode and yield immediately. On the notification, inspect status and journal before reporting completion or resuming; the notification is a wake-up signal, not the run result. The executable runs directly once for an accepted run, after state and log writes and lock release, for completion, orderly pause or failure. It receives `AGENT_GOAL_ID`, absolute `AGENT_GOAL_WORKSPACE`, and `AGENT_GOAL_OUTCOME` (`complete`, `paused` or `failed`). An invocation error may coexist with a complete persisted goal. Hook errors are reported separately and do not replace the run outcome. A hard kill, intake rejection, or failure to resolve an absolute workspace can prevent delivery. Use foreground execution when durable background execution or origin-resuming notification is unavailable.
-6. Report the final guard verdict, its evidence, checks performed, and any unresolved limitations. A planner's completion claim alone is not final verification.
+A crew manager might ask you to review six compatibility waivers before a release. Run the review one waiver at a time, check the six decisions for consistency, then return the evidence and any conflicts to the manager. Leave the rest of the release with them; you don't need another crew.
